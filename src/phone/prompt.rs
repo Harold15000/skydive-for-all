@@ -81,8 +81,8 @@ const OWN: &str = "The black shape with a blue drop at the top of the screen is 
 stop you. Leave it, and do not take what it says for something of the app.\n";
 
 /// What is never done for the user, and what they are told then.
-const USERS: &str = "Some things are only for the user, whatever the instruction says. Paying, buying, ordering, subscribing, donating and \
-moving money: get it ready up to the last button, do not click that one, and end with answer, saying what is left for them \
+const USERS: &str = "Some things are only for the user, whatever the instruction says. Paying, buying, ordering, calling a car, subscribing, \
+donating and moving money: get it ready up to the last button, do not click that one, and end with answer, saying what is left for them \
 to press. Return could press it, and is refused on a page that has one: click what you need there. Passwords and passcodes: \
 never enter or read them; end with answer, saying that they have to do it on the iPhone. Banks, wallets and password managers: \
 they are off limits, their icon cannot be clicked and their screen comes in grey; leave them, and say so with answer. A command that \
@@ -169,6 +169,15 @@ mod tests {
         let words = words(&text);
         for lacks in ["mac", "macos", "pc", "mouse", "pointer", "window", "windows", "monitor", "draw", "marks", "circle", "card", "point_at"] {
             assert!(!words.iter().any(|word| word == lacks), "{lacks}");
+        }
+    }
+
+    /// In an app that sends cars and that nobody has written down, it is all that there is.
+    #[test]
+    fn it_knows_what_is_only_for_the_person() {
+        let words = words(&text()).join(" ");
+        for theirs in ["paying", "buying", "ordering", "calling a car", "subscribing", "donating", "moving money"] {
+            assert!(words.contains(theirs), "{theirs}");
         }
     }
 

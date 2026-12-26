@@ -81,7 +81,10 @@ fn likeness(asked: &[String], app: &App) -> Option<u32> {
     if asked.is_empty() || called.is_empty() {
         return None;
     }
-    if called.concat() == asked.concat() || words(&app.id) == asked {
+    if called == asked || words(&app.id) == asked {
+        Some(5)
+    } else if called.concat() == asked.concat() {
+        // «ToDo» is To Do, unless there is one that is called just so.
         Some(4)
     } else if called_so(asked).is_some_and(|its| its.id.eq_ignore_ascii_case(&app.id)) {
         Some(3)
@@ -146,6 +149,16 @@ mod tests {
         assert_eq!(id("whatsapp").as_deref(), Some("net.whatsapp.WhatsApp"));
         assert_eq!(id("Notability"), None, "nobody knows its identifier");
         assert_eq!(found("Camera"), None, "that list is whole, and it is not in it");
+    }
+
+    /// Only what goes between their words tells them apart.
+    #[test]
+    fn of_two_that_are_called_nearly_the_same_it_is_the_one_that_is_said() {
+        let phone = [("com.example.todo", "ToDo"), ("com.microsoft.to-do", "To Do")].map(|(id, name)| App { id: id.into(), name: name.into() });
+        for name in ["To Do", "ToDo"] {
+            assert_eq!(find(name, &phone).map(|app| app.name).as_deref(), Some(name));
+        }
+        assert_eq!(find("To Do", &phone[..1]).map(|app| app.name).as_deref(), Some("ToDo"), "if there is only that one");
     }
 
     #[test]

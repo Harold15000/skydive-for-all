@@ -13,7 +13,7 @@ const BINDS: Words = &["zahlungspflichtig", "kostenpflichtig", "verbindlich"];
 /// channels say.
 const BUY: Words = &[
     "buy", "purchase", "subscribe", "comprar", "pedir", "suscribirse", "suscribirme", "suscribete", "assinar", "acheter", "commander", "abonner",
-    "kaufen", "bestellen", "abonnieren", "acquista", "acquistare", "abbonati", "resubscribe", "compralo", "comprala", "pidelo", "souscrire",
+    "kaufen", "bestellen", "abonnieren", "acquista", "acquistare", "abbonati", "resubscribe", "compralo", "comprala", "pidelo", "pedilo", "souscrire",
     "preorder", "abonar", "adquirir", "encomendar", "subscrever", "precommander", "vorbestellen", "preordina",
 ];
 /// With something else that it does: «Confirm and buy», «Subscribe & Save». To sell too is what a market is for.
@@ -27,7 +27,7 @@ const MOVE: Words = &[
 /// These say something else too: only at once or for a price.
 const ORDER: Words = &[
     "order", "book", "reserve", "compra", "compre", "pide", "ordena", "ordenar", "reserva", "reservar", "dona", "achetez", "commandez", "reserver",
-    "reservez", "buchen", "reservieren", "ordina", "prenota", "upgrade", "renew", "mejorar", "renovar", "invest", "invertir", "investir",
+    "reservez", "buchen", "reservieren", "ordina", "prenota", "pedi", "upgrade", "renew", "mejorar", "renovar", "invest", "invertir", "investir",
     "investieren", "investi", "recharge", "give", "hire", "contratar", "contrata", "adquiere", "abona", "assine", "contrate", "regler", "reglez",
     "mieten",
 ];
@@ -102,7 +102,7 @@ const CALLS_THERE: Words = &[
     "confirmez", "reservez", "demander", "demandez", "programmer", "programmez", "accepter", "acceptez", "reservieren", "anfordern", "vorbestellen",
     "annehmen", "akzeptieren", "programma", "accetta", "chame", "peca", "agendar", "agende", "aceitar", "aceite",
     // The same, as it is said to somebody or of oneself.
-    "rebook", "reservalo", "pidelo", "pidalo", "programe", "acepte", "pede", "chama", "valider", "validez", "valide", "commande",
+    "rebook", "reservalo", "pidelo", "pidalo", "pedi", "pedilo", "pedite", "programe", "acepte", "pede", "chama", "valider", "validez", "valide", "commande",
     "demande", "programme", "accepte", "planifier", "planifiez", "bestatige", "bestelle", "bestell", "buche", "reserviere", "anfragen", "akzeptiere",
     "vorbuchen", "confermare", "confermo", "richiedere", "chiedi", "prenotare", "ordinare", "accettare", "programmare", "confirmo", "acepto",
     "aceito", "accetto",
@@ -127,7 +127,18 @@ const DRIVERS: Words = &[
     "driver", "drivers", "offers", "conductor", "conductores", "chofer", "ofertas", "chauffeur", "chauffeurs", "offres", "fahrer", "angebote",
     "autista", "autisti", "offerte", "motorista", "motoristas",
 ];
-const SLIDES: Words = &["slide", "swipe", "desliza", "deslizar", "deslice", "deslize", "glisser", "glissez", "wischen", "scorri"];
+const SLIDES: Words = &[
+    "slide", "swipe", "drag", "desliza", "deslizar", "deslice", "deslize", "arrastra", "arrastrar", "arrastre", "arraste", "arrastar", "glisser",
+    "glissez", "wischen", "wische", "ziehen", "ziehe", "schieben", "schiebe", "scorri", "trascina", "trascinare",
+];
+/// So is what is kept pressed, but an order can also be on hold.
+const HOLDS: Words = &["hold", "manten", "mantener", "mantenga", "mantenha", "segure", "segurar", "maintenez", "maintenir", "halten", "halte", "tieni"];
+/// How it is slid or held, and what for: «Faites glisser pour acheter», «Zum Kaufen gedrückt halten».
+const HELD_SO: Words = &[
+    "press", "right", "pulsado", "presionado", "derecha", "pressionado", "direita", "faites", "appuye", "enfonce", "droite", "gedruckt", "nach", "rechts",
+    "premuto", "destra", "um",
+];
+const TO_DO_IT: Words = &["to", "para", "pour", "per", "zu", "zum", "zur"];
 
 /// A payment in other words, wherever they are.
 const PHRASES: Words = &[
@@ -234,6 +245,14 @@ const OF_A_SYMBOL: Words = &["us", "mx", "r", "ca", "au", "nz", "hk", "c"];
 /// More than this is a headline, or a card with a whole text.
 const MOST_WORDS: usize = 14;
 
+/// Where a line can be cut, and nobody sees it: in the middle of a long word or between two.
+const CUT: char = '\u{200b}';
+
+/// What takes no room in a word: where it can be cut, as in «zahlungs&shy;pflichtig», what joins it and which way it is read.
+fn is_unseen(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
 fn is_number(word: &str) -> bool {
     word.starts_with(|c: char| c.is_ascii_digit())
 }
@@ -241,7 +260,7 @@ fn is_number(word: &str) -> bool {
 /// Its words, with the numbers apart: «20EUR». «Pre-order» is one, and to «Pre-pay» is to pay.
 fn said(label: &str) -> Vec<String> {
     let mut all: Vec<String> = Vec::new();
-    for word in words(&label.replace(['&', '+'], " and ")) {
+    for word in words(&label.replace(is_unseen, "").replace(['&', '+'], " and ")) {
         if let Some(before) = all.last_mut().filter(|before| *before == "pre") {
             if PAY.contains(&word.as_str()) {
                 *before = word;
@@ -331,6 +350,9 @@ pub fn is_to_pay(label: &str) -> bool {
 
 /// Whether it says so with words that are known.
 pub fn is_known_to_pay(label: &str) -> bool {
+    if label.contains(CUT) {
+        return ["", " "].iter().any(|seen| is_known_to_pay(&label.replace(CUT, seen)));
+    }
     let all = said(label);
     let all: Vec<&str> = all.iter().map(String::as_str).collect();
     let is_there = |first: &dyn Fn(&str) -> bool, then: &dyn Fn(&str) -> bool| all.windows(2).any(|two| first(two[0]) && then(two[1]));
@@ -372,18 +394,26 @@ pub fn is_known_to_pay(label: &str) -> bool {
     let buys = |w: &str| BUY.contains(&w);
     let sells = |w: &str| is_any(w, &[BUY, ORDER]);
     let is_now = |w: &str| NOW.contains(&w);
+    // Or it says what for, after it or, in German, before: «Zum Bezahlen wischen».
+    let is_slid = || {
+        let is_for_it = |at: usize| rest[at..].iter().any(|w| TO_DO_IT.contains(w)) || ["zum", "zur"].contains(&rest[0]);
+        SLIDES.contains(&rest[0]) || (0..rest.len()).any(|at| is_any(rest[at], &[SLIDES, HOLDS]) && is_for_it(at))
+    };
+    // «Arrastra para ordenar» puts something before another one.
+    let is_to_sort = |w: &str| w == "ordenar" && rest[0].starts_with("arrastr");
     if is_all(&[BUY, MOVE])
         || is_there(&buys, &|w| is_number(w) || WITH.contains(&w))
         || is_there(&sells, &is_now)
         || is_there(&is_now, &sells)
         || (has_price && (is_edge(&[BUY, MOVE, ORDER, COST]) || is_all(&[ADDS]) || asks.first().is_some_and(|w| SENDS.contains(w))))
-        || (SLIDES.contains(&rest[0]) && rest.iter().any(|w| is_any(w, &[BUY, ORDER, ENDS, MAKES])))
+        || (is_slid() && rest.iter().any(|w| is_any(w, &[PAY, BUY, ORDER, ENDS, MAKES]) && !is_to_sort(w)))
     {
         return true;
     }
 
     let are_together = |some: Words, others: Words| {
-        asks.windows(2).any(|two| (some.contains(&two[0]) && others.contains(&two[1])) || (others.contains(&two[0]) && some.contains(&two[1])))
+        let is_one = |two: &[&str]| (some.contains(&two[0]) && others.contains(&two[1])) || (others.contains(&two[0]) && some.contains(&two[1]));
+        asks.windows(2).enumerate().any(|(at, two)| is_one(two) && !is_to_undo(&asks[..at], &asks[at + 2..]))
     };
     let pairs = [
         (ENDS, PURCHASES),
@@ -396,29 +426,46 @@ pub fn is_known_to_pay(label: &str) -> bool {
         (CALLS, RIDES),
         (HAILS, RIDES),
     ];
-    !is_undone(&rest) && pairs.into_iter().any(|(some, others)| are_together(some, others))
+    pairs.into_iter().any(|(some, others)| are_together(some, others))
 }
 
 fn undoes(word: &str) -> bool {
     UNDONE.iter().any(|undo| word.starts_with(undo))
 }
 
-fn is_undone(words: &[&str]) -> bool {
-    words.iter().any(|w| undoes(w))
+/// «Refundable», «stornierbar»: it says how something is, and undoes nothing.
+fn is_how_it_is(word: &str) -> bool {
+    ["able", "ables", "avel", "aveis", "ible", "ibles", "bile", "bili", "bar", "bare"].iter().any(|end| word.ends_with(end))
+}
+
+/// Whether what is asked for, with this before and this after, is to undo it: «Cancel your free trial», «Confirm order cancellation». With something
+/// else there, it only says how it can be undone: «Complete booking, free cancellation», «Start free trial, cancel anytime».
+fn is_to_undo(before: &[&str], after: &[&str]) -> bool {
+    let is_of_it = |w: &&&str| [PURCHASES, BOOKINGS, PLANS, TRIALS, MONEY, CALLS, RIDES, CARS, ASKED].iter().any(|list| list.contains(w));
+    let takes_back = |w: &&str| undoes(w) && !is_how_it_is(w);
+    let mut before = before.iter().rev().skip_while(is_of_it);
+    let mut after = after.iter().skip_while(is_of_it);
+    (before.next().is_some_and(takes_back) && before.next().is_none()) || (after.next().is_some_and(takes_back) && after.all(|w| is_of_it(&w)))
 }
 
 /// Whether it may call a car, in an app where one comes as soon as it is asked for: there, the last button of all may only say «Confirm», or
 /// «Request Comfort». It can say also how it is undone, before it or after it: «Confirm Comfort, free cancellation».
 pub fn is_to_call(label: &str) -> bool {
-    // Each word, and whether it begins what is said there: «Comfort, 4 min, reserve».
-    let mut asks: Vec<(String, bool)> = Vec::new();
-    for part in label.replace(" - ", "|").split([',', ';', ':', '·', '•', '|', '(', ')', '–', '—', '\n']) {
-        let part: Vec<String> = said(part).into_iter().filter(|w| !is_of_a_price(w)).collect();
-        if is_to_cancel(&part) {
-            continue;
-        }
-        asks.extend(part.into_iter().take_while(|w| !undoes(w)).enumerate().map(|(at, w)| (w, at == 0)));
+    if label.contains(CUT) {
+        return ["", " "].iter().any(|seen| is_to_call(&label.replace(CUT, seen)));
     }
+    // Each word, and whether it begins what is said there: «Comfort, 4 min, reserve». What goes after what undoes it, last: it is only one more reason.
+    let mut asks: Vec<(String, bool)> = Vec::new();
+    let mut later = Vec::new();
+    let begun = |words: &[String]| words.iter().enumerate().map(|(at, w)| (w.clone(), at == 0)).collect::<Vec<_>>();
+    let parted = [" - ", ". ", "! ", "? "].iter().fold(label.to_string(), |label, end| label.replace(end, "|"));
+    for part in parted.split([',', ';', ':', '·', '•', '|', '(', ')', '–', '—', '\n']) {
+        let part: Vec<String> = said(part).into_iter().filter(|w| !is_of_a_price(w)).collect();
+        let [before, after] = without_what_is_undone(&part);
+        asks.extend(begun(before));
+        later.extend(begun(after));
+    }
+    asks.append(&mut later);
     asks.truncate(MOST_WORDS);
     let has = |list: Words| asks.iter().any(|(w, _)| list.contains(&w.as_str()));
     let goes_after = |w: &str| w == "pre" || [NOW, JOINS, MAKES, ENDS].iter().any(|list| list.contains(&w));
@@ -430,6 +477,22 @@ pub fn is_to_call(label: &str) -> bool {
         || (has(MAKES) && has(ASKED))
         || ((has(HAILS) || has(HAILS_THERE)) && (has(RIDES) || has(CARS)))
         || (has(FINDS) && asks.iter().any(|(w, _)| comes(w)))
+}
+
+/// What goes before and after what undoes it, without what that is: nothing in «Cancel your request» nor in «Confirm cancellation». With more words
+/// it is another line of the same button, and the phone gives them all in one: «Confirm Cancel free within 5 min».
+fn without_what_is_undone(part: &[String]) -> [&[String]; 2] {
+    const OF_THE_TRIP: Words = &["course", "da", "do", "della"];
+    let Some(at) = part.iter().position(|w| undoes(w)) else { return [part, &[]] };
+    let (before, after) = (&part[..at], &part[at + 1..]);
+    // That it is undone for nothing, or that it can or cannot be, is only said.
+    let is_free = |w: &String| w == "free" || ["gratis", "gratui", "kostenlos"].iter().any(|free| w.starts_with(free));
+    if part.iter().any(is_free) || is_how_it_is(&part[at]) {
+        return [before, after];
+    }
+    let is_undone = |w: &&String| [SMALL, CALLS, RIDES, CARS, BOOKINGS, ASKED, PURCHASES, OF_THE_TRIP].iter().any(|list| list.contains(&w.as_str()));
+    let after = &after[after.iter().take_while(is_undone).count()..];
+    [if after.is_empty() && is_to_cancel(part) { &[] } else { before }, after]
 }
 
 /// «Confirm cancellation»: what is confirmed is that none comes.
@@ -445,9 +508,12 @@ pub fn is_only_to_pay(label: &str) -> bool {
 }
 
 pub fn is_only_known_to_pay(label: &str) -> bool {
+    if label.contains(CUT) {
+        return ["", " "].iter().any(|seen| is_only_known_to_pay(&label.replace(CUT, seen)));
+    }
     let known: &[Words] = &[
         PAY, BINDS, BUY, MOVE, ORDER, NOW, ENDS, MAKES, PURCHASES, BOOKINGS, BEGINS, PLANS, FREE, TRIALS, SENDS, ADDS, MONEY, CALLS, HAILS, RIDES,
-        SLIDES, WITH, JOINS, SMALL, OF_IT, EACH, CURRENCIES, OF_A_SYMBOL,
+        SLIDES, HOLDS, HELD_SO, TO_DO_IT, WITH, JOINS, SMALL, OF_IT, EACH, CURRENCIES, OF_A_SYMBOL,
     ];
     let is_of_a_phrase = |w: &str| PHRASES.iter().any(|phrase| phrase.split(' ').any(|its| its == w));
     let is_known = |w: &str| is_number(w) || is_of_a_phrase(w) || known.iter().any(|list| list.contains(&w));
@@ -504,7 +570,13 @@ Confirme a viagem|Solicitar|Chamar|Chame um carro|Peça já|Agendar|Agende|Aceit
 Rebook|Resérvalo|Programe su viaje|Acepte la oferta|Pede já|Chama já|Valider la course|Commande ton taxi|Demande une course|Accepte l'offre
 Fahrt anfragen|Jetzt anfragen|Bestätige deinen Abholort|Bestelle jetzt|Buche deine Fahrt|Reserviere jetzt|Confermare|Scorri per confermare
 Richiedere una corsa|Prenotare ora|Call a cab|Llama a un taxi|Appelez un taxi|Enviar solicitud|Envoyer la demande|Anfrage senden|Buscar taxi
-Comfort, 4 min, reserve|Comfort 4 min accept|Hacer reserva|Confirm, Cancel|Book return trip";
+Comfort, 4 min, reserve|Comfort 4 min accept|Hacer reserva|Confirm, Cancel|Book return trip
+Pedí ahora|Pedí un Uber|Pedí tu Cabify|Pedilo ya|Pedite un auto|Confirmá|Reservá Comfort
+Confirm Cancel free within 5 min|Confirmar Cancela gratis hasta 5 min antes|Confirmer Annulation gratuite|Conferma Annulla gratis entro 5 min
+Confirmar Cancelamento grátis|Kostenlose Stornierung Comfort bestellen|Confirm Cancellation fees may apply|Non-refundable Confirm UberX
+Free cancellation. Confirm Comfort|Cancelación gratis. Pedir Cabify|Annulation gratuite. Commander Berline|Kostenlose Stornierung. Comfort bestellen
+Cancellazione gratuita. Richiedi Comfort|Cancelamento grátis. Pedir Comfort|No reembolsable. Confirmar|¿Confirmar? Cancela cuando quieras
+Bestä\u{ad}tigen|Fahrt reser\u{ad}vieren|Bestä\u{200b}tigen|Confirm\u{200b}UberX";
 
     const CALLS_NONE: &str = "
 Where to?|Choose Comfort|Comfort, 12,50 €, 4 min|Cancel request|Cancel|Back|Home|Search|Add stop|Set location on map|Activity|Account|Contact driver
@@ -514,7 +586,8 @@ Wohin?|Comfort wählen|Fahrt stornieren|Zurück|Suchen|Konto|Dove vuoi andare?|S
 Para onde?|Escolher Comfort|Cancelar viagem|Voltar|Procurar destino|Conta
 Restaurante La Reserva, Calle Mayor 3|Hotel Reserva del Higuerón, Fuengirola|Praia da Reserva, Rio de Janeiro|Calle del Aceite 5, Cádiz
 Federal Reserve Bank of New York|La Réserve Paris, Avenue Gabriel|Contact driver|Llamar al conductor
-Confirm cancellation|Confirmar cancelación|Confirmar la cancelación|Confirmar cancelamento|Confirmer l'annulation|Conferma annullamento";
+Confirm cancellation|Confirmar cancelación|Confirmar la cancelación|Confirmar cancelamento|Confirmer l'annulation|Conferma annullamento
+Cancel your ride request|Cancel this booking|Cancelar mi viaje|Annuler ma course|Annulla la corsa|Confirm cancellation of your ride|Cancel free of charge";
 
     /// What it costs is not enough: it is the word that goes with it, and one that is in no list is taken for one that pays.
     #[test]
@@ -899,6 +972,39 @@ Prolongar aparcamiento por 2 €
 Add parking for $5
 Go large for $2
 Hazlo grande por 1 €
+Pedí ahora
+Pedilo
+Zum Bezahlen wischen
+Zum Kaufen wischen
+Zum Bestellen nach rechts wischen
+Zum Kaufen gedrückt halten
+Faites glisser pour acheter
+Faites glisser pour commander
+Maintenez appuyé pour acheter
+Arrastra para pagar
+Arraste para comprar
+Trascina per acquistare
+Mantén pulsado para comprar
+Drag to buy
+Hold to confirm
+Press and hold to place your order
+Complete booking, Free cancellation
+Completar la reserva, Cancelación gratis
+Finaliser la réservation, Annulation gratuite
+Buchung bestätigen, Kostenlose Stornierung
+Conferma prenotazione, Cancellazione gratuita
+Confirmar reserva, Cancelamento grátis
+Confirmar pedido, Cancela gratis
+Place order Cancel within 1 min
+Confirm booking Non-refundable
+Confirmar reserva no reembolsable
+Start free trial Cancel anytime
+Start your 7-day free trial, cancel anytime
+Empezar prueba gratuita Cancela cuando quieras
+Zahlungs\u{ad}pflichtig bestellen
+Kosten\u{ad}pflichtig bestellen
+Zahlungs\u{200b}pflichtig bestellen
+Buy\u{200b}now
 Plan mediano por 9,99 €
 Boost for £3
 Go Premium for $4.99/month
@@ -1115,6 +1221,31 @@ Llamar al conductor
 Call driver
 Iscriviti
 Iscriviti con Google
+Cancel your free trial
+Cancel free trial
+Cancelar prueba gratuita
+Annuler l’essai gratuit
+Cancel my booking
+Cancel your ride request
+Cancel money transfer
+Confirm order cancellation
+Confirm booking cancellation
+Confirm order return
+Submit return request
+Confirmar cancelación del pedido
+Finalizar pedido de devolución
+Confirmar pedido de cancelamento
+Confirmer l’annulation de la commande
+Bestellung stornieren
+Stornierung bestätigen
+Conferma annullamento ordine
+Order on hold
+Hold my place in the queue
+Drag to reorder
+Desliza para borrar
+Arrastra para ordenar
+Zum Löschen wischen
+Faites glisser pour supprimer
 Provare
 Abos
 Fans of the band will have to pay more for the tickets of the next summer, the promoters say";

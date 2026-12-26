@@ -286,8 +286,10 @@ fn is_theirs(lineage: &[Element], app: &str, is_doubt_enough: bool) -> bool {
         return true;
     }
     // What a button says as the row that it is in is the name of the row, and that can be a thing to do or the title of a song.
-    let row = lineage.iter().find(|e| is_row(e)).map_or("", |row| &row.label);
+    let its_row = lineage.iter().find(|e| is_row(e));
+    let row = its_row.map_or("", |row| &row.label);
     let mut inside = lineage.iter().take_while(|e| !is_row(e)).filter(|e| is_pressed(e));
+    let is_alone = inside.clone().next().is_none();
     let pays = |label: &str| if is_doubt_enough { pays::is_to_pay(label) } else { pays::is_known_to_pay(label) };
     let only_pays = |label: &str| if is_doubt_enough { pays::is_only_to_pay(label) } else { pays::is_only_known_to_pay(label) };
     if inside.any(|e| if row.contains(&e.label) { only_pays(&e.label) } else { pays(&e.label) }) {
@@ -298,7 +300,9 @@ fn is_theirs(lineage: &[Element], app: &str, is_doubt_enough: bool) -> bool {
     let around = price.and_then(|price| lineage.iter().find(|e| e.label != price.label && e.label.contains(&price.label)));
     let is_a_button = |e: &Element| matches!(e.role.as_str(), "Button" | "MenuItem" | "Slider");
     let sold = around.filter(|e| !is_page(e) && !is_a_button(e) && !pays::is_known_to_pay(&e.label));
-    sold.or(named).is_some_and(|e| match e.role.as_str() {
+    // The arrow of a row says nothing of what the row does, and the finger on it presses the row.
+    let pictured = its_row.filter(|_| is_alone && named.is_some_and(|e| e.role == "Image"));
+    sold.or(named).into_iter().chain(pictured).any(|e| match e.role.as_str() {
         "Text" | "Image" | "Group" => only_pays(&e.label),
         // Of one word, it is the name that somebody has given to a list: «Comprar».
         "ListItem" => words(&e.label).len() > 1 && only_pays(&e.label),
@@ -312,7 +316,9 @@ fn calls_a_car(lineage: &[Element]) -> bool {
     let first = lineage.iter().position(|e| !e.label.is_empty());
     let named = first.map_or("", |at| &lineage[at].label);
     let row = lineage.iter().position(is_row).unwrap_or(lineage.len());
-    let is_of_it = |at: usize, e: &Element| (at < row && is_pressed(e)) || (e.label.contains(named) && (!is_page(e) || first == Some(at)));
+    // With nothing in it that is pressed by itself, the row is what is pressed, whatever the picture under the finger is called.
+    let is_pressed_there = |at: usize, e: &Element| if at == row { !lineage[..row].iter().any(is_pressed) } else { at < row && is_pressed(e) };
+    let is_of_it = |at: usize, e: &Element| is_pressed_there(at, e) || (e.label.contains(named) && (!is_page(e) || first == Some(at)));
     lineage.iter().enumerate().any(|(at, e)| is_of_it(at, e) && pays::is_to_call(&e.label))
 }
 
@@ -640,6 +646,10 @@ Trabajo|Familia|Finanzas|Viajes|Juegos|Compras|Work|Travel|Family|Shopping|Finan
             let is_refused = |label: &str| is_only_for_the_user(&[at(piece, says), at(whole, label), at("Window", "Uber")], UBER);
             assert!(is_refused("Request Comfort, 4 min") && !is_refused("Choose Comfort, 4 min"), "{piece} {says}, in a {whole}");
         }
+        // The row says nothing of its picture, and the finger on it presses the row, unless what it touches is another button of its own.
+        let row = |role: &str, label: &str| [at(role, "Arrow"), at("Group", ""), at("ListItem", label), at("List", "")];
+        assert!(is_only_for_the_user(&row("Image", "Request Comfort"), UBER) && !is_only_for_the_user(&row("Image", "Choose Comfort"), UBER));
+        assert!(!is_only_for_the_user(&row("Button", "Request Comfort"), UBER));
         // Not all that there is where a car is confirmed confirms it.
         for lineage in [
             [at("Button", "Back"), at("Group", "Confirm your pickup")],
@@ -710,6 +720,16 @@ Trabajo|Familia|Finanzas|Viajes|Juegos|Compras|Work|Travel|Family|Shopping|Finan
         let page = [at("Edit", "Note for the driver"), at("Button", "Confirm")];
         let is_refused = |app: &str| is_return_only_for_the_user(Some(&page[0]), &page, &Front { id: app.into(), name: String::new(), pid: 1 });
         assert!(is_refused("com.ubercab.UberClient") && !is_refused(SHOP));
+    }
+
+    /// Nor does the row of a shop say what its picture is called.
+    #[test]
+    fn the_picture_of_a_row_presses_the_row() {
+        let is_refused = |role: &str, label: &str| is_only_for_the_user(&[at(role, "Arrow"), at("ListItem", label), at("List", "")], SHOP);
+        assert!(is_refused("Image", "Buy now, 25,00 €") && !is_refused("Button", "Buy now, 25,00 €"));
+        for label in ["Pay the rent, today", "Table lamp, 25,00 €", "Comprar", "Buy milk", ""] {
+            assert!(!is_refused("Image", label), "{label}");
+        }
     }
 
     #[test]
