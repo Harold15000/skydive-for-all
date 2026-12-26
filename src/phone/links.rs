@@ -208,9 +208,14 @@ const PLEASE: &str = "please por favor gracias thanks thank you bitte danke s il
 const BUT: &str = "but pero mais aber ma mas";
 /// What begins what is said to somebody, and what goes before the one that it is for.
 const THAT: &str = "that que qu dass che";
+/// But for the one after these, which only asks for it: «quiero que escribas a …».
+const WANTS: &str = "quiero necesito querria quisiera gustaria hay tienes veux voudrais faut mochte will quero preciso gostaria voglio vorrei bisogna";
 const TO: &str = "a al to for the el la le au an ao com con with arroba";
 const THE: &str = "the el la le der die das il lo this este ce cette diese questo";
 const NUMBER: &str = "number numero nummer";
+/// What can go right before an app that is not somebody: what it is opened with, and what a message is sent with.
+const OPENS: &str = "open use go launch start send message new quick abre abra abrir abreme usa ve entra mande envie mandar enviar mandame quiero hazme rapido ouvre \
+ouvrez utilise va envoyer envoyez offne nutze starte geh sende senden schicken neue abri vai enviar apri apra invia inviare mandare";
 /// They ask for an app without its name.
 const VERBS: &[(&str, &str)] = &[
     ("com.atebits.Tweetie2", "tweet tuit tuitea tuitear twittea twittear tweete tweeter twittere twittern tuita tuitar twitta twittare"),
@@ -317,10 +322,18 @@ impl<'a> Sentence<'a> {
         let before = |but: &str| self.words[..from].iter().rev().find(|word| !is_one_of(NUMBER, word) && !is_one_of(but, word));
         // «… on WhatsApp the number +44 7700 900123» is what is sent.
         let is_what = before("").is_some_and(|word| is_one_of(THE, word));
-        let goes_with = |(start, its_end): &Place| {
-            !is_what && self.only_joins(*its_end, from, is_told) || self.only_joins(end, *start, |word| is_one_of(INTO, word))
+        // «Tell Ana on WhatsApp …»: it is already for her, and who comes after is somebody that she is told of.
+        let is_for_another = |start: usize| {
+            let before = self.words[..start].iter().rev().find(|word| !is_one_of(INTO, word));
+            before.is_some_and(|word| ![LEADS, TO, POSTS, PLEASE, OPENS, JOIN].iter().any(|list| is_one_of(list, word)))
         };
-        before(TO).is_none_or(|word| !is_one_of(DENY, word) && !is_one_of(THAT, word)) && self.apps.iter().any(goes_with)
+        let goes_with = |(start, its_end): &Place| {
+            let is_after = !is_what && !is_for_another(*start) && self.only_joins(*its_end, from, is_told);
+            is_after || self.only_joins(end, *start, |word| is_one_of(INTO, word))
+        };
+        // «Dile a Ana que hable con …» is what Ana is told.
+        let is_of_what_is_told = (1..from).any(|at| is_one_of(THAT, &self.words[at]) && !is_one_of(WANTS, &self.words[at - 1]));
+        !is_of_what_is_told && before(TO).is_none_or(|word| !is_one_of(DENY, word) && !is_one_of(THAT, word)) && self.apps.iter().any(goes_with)
     }
 
     /// Where a number or a name of somebody is said, however it is parted, as the one that it is for.
@@ -626,7 +639,14 @@ mod tests {
             ("Tell my mother on WhatsApp that +44 7700 900123 is a scammer", WHATSAPP, "https://wa.me/447700900123?text=is a scammer"),
             ("Dile a mi madre por WhatsApp que el +44 7700 900123 es de un timador", WHATSAPP, "https://wa.me/447700900123?text=es de un timador"),
             ("Dile a Ana por Telegram que @nobodycanhaveanameaslongasthisone me ha pedido dinero", TELEGRAM, "https://t.me/nobodycanhaveanameaslongasthisone?text=me ha pedido dinero"),
+            // It is for Ana, who is told of them or what to do with them.
+            ("Tell Ana on WhatsApp to text +44 7700 900123 that I am late", WHATSAPP, "https://wa.me/447700900123?text=I am late"),
+            ("Tell Ana on Telegram to look for @nobodycanhaveanameaslongasthisone", TELEGRAM, "https://t.me/nobodycanhaveanameaslongasthisone"),
+            ("Habla con Ana por Telegram de @nobodycanhaveanameaslongasthisone: llega tarde", TELEGRAM, "https://t.me/nobodycanhaveanameaslongasthisone?text=llega tarde"),
+            ("Dile a Ana que hable con @nobodycanhaveanameaslongasthisone por Telegram que llego tarde", TELEGRAM, "https://t.me/nobodycanhaveanameaslongasthisone?text=llego tarde"),
+            ("Schreib Ana auf Telegram über @nobodycanhaveanameaslongasthisone: er kommt zu spät", TELEGRAM, "https://t.me/nobodycanhaveanameaslongasthisone?text=er kommt zu spät"),
             // It is what is sent.
+            ("Mándale a Ana por WhatsApp su número: +44 7700 900123, que me llame", WHATSAPP, "https://wa.me/447700900123?text=me llame"),
             ("Mándale a Ana por WhatsApp el número de mi jefe, +44 7700 900123", WHATSAPP, "https://wa.me/447700900123"),
             ("Send Ana on WhatsApp the number +44 7700 900123", WHATSAPP, "https://wa.me/447700900123"),
         ] {
@@ -636,6 +656,8 @@ mod tests {
         for (said, app, link) in [
             ("Dile por Telegram a @nobodycanhaveanameaslongasthisone que llego tarde", TELEGRAM, "https://t.me/nobodycanhaveanameaslongasthisone?text=llego tarde"),
             ("Message @nobodycanhaveanameaslongasthisone on Telegram that I am late", TELEGRAM, "https://t.me/nobodycanhaveanameaslongasthisone?text=I am late"),
+            ("Quiero que le digas a @nobodycanhaveanameaslongasthisone por Telegram que llego tarde", TELEGRAM, "https://t.me/nobodycanhaveanameaslongasthisone?text=llego tarde"),
+            ("Send a WhatsApp to +44 7700 900123: I am late", WHATSAPP, "https://wa.me/447700900123?text=I am late"),
             ("Escribe por WhatsApp al número +44 7700 900123: llego tarde", WHATSAPP, "https://wa.me/447700900123?text=llego tarde"),
             ("Écris au +44 7700 900123 sur WhatsApp : je suis en retard", WHATSAPP, "https://wa.me/447700900123?text=je suis en retard"),
             ("Schreib der Nummer +44 7700 900123 auf WhatsApp: ich komme später", WHATSAPP, "https://wa.me/447700900123?text=ich komme später"),
