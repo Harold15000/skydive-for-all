@@ -960,6 +960,11 @@ fn as_read(part: &str) -> String {
 
 /// The names, in an address, of what some pages want to be told of themselves: which part of them it is, or in which language.
 const OF_THE_PAGE: [&str; 5] = ["gl", "hl", "ia", "tbm", "view"];
+/// And of how they show what there is, with what they are told, which is not the name of anybody: in which order, of when, in which money or language.
+const OF_HOW: [&str; 16] = [
+    "sort", "sortby", "sort_by", "order", "orderby", "order_by", "dir", "t", "time", "range", "period", "curr", "currency", "lang", "language", "filter",
+];
+const HOW: [&str; 14] = ["all", "asc", "day", "deu", "eng", "eur", "fra", "gbp", "hot", "ita", "new", "spa", "top", "usd"];
 
 fn url_pairs(query: &str) -> impl Iterator<Item = (&str, &str)> {
     query.split(['&', '#', '?']).filter_map(|part| part.split_once('='))
@@ -978,7 +983,8 @@ pub fn private_words(typed: &[String], said: &str) -> HashSet<String> {
                 out.extend(words(&as_read(path)).filter(|w| said.contains(w)));
                 for (name, value) in url_pairs(query) {
                     // Without it the recipe leads somewhere else: «tbm=nws».
-                    let is_of_the_page = OF_THE_PAGE.contains(&name) && value.chars().count() <= 3;
+                    let is_how = OF_HOW.contains(&name) && HOW.contains(&value.to_lowercase().as_str());
+                    let is_of_the_page = is_how || OF_THE_PAGE.contains(&name) && value.chars().count() <= 3;
                     out.extend(words(&as_read(value)).filter(|w| !is_of_the_page || said.contains(w)));
                 }
             } else {
@@ -1355,6 +1361,9 @@ mod tests {
             ("https://www.google.com/search?q=gatos&tbm=vid\\n", "busca en Google vídeos de gatos", "type https://www.google.com/search?q={tema}&tbm=vid\\n"),
             ("https://duckduckgo.com/?q=gatos&ia=web\\n", "busca gatos en DuckDuckGo", "type https://duckduckgo.com/?q={tema}&ia=web\\n"),
             ("https://www.google.com/maps/dir/?api=1&destination=Toledo\\n", "llévame a Toledo", "type https://www.google.com/maps/dir/?api=1&destination={place}\\n"),
+            ("https://www.reddit.com/search/?q=rust&sort=new\\n", "busca lo nuevo de rust en Reddit", "type https://www.reddit.com/search/?q={tema}&sort=new\\n"),
+            ("https://www.reddit.com/r/rust/top/?t=day\\n", "abre lo mejor del día en rust", "type https://www.reddit.com/r/{sub}/top/?t=day\\n"),
+            ("https://www.google.com/travel/flights?q=madrid&curr=EUR\\n", "vuelos a madrid", "type https://www.google.com/travel/flights?q={lugar}&curr=EUR\\n"),
         ] {
             assert_eq!(check_text(step, &private_words(&[typed.to_string()], said)), Ok(()), "{step}");
         }
@@ -1363,6 +1372,11 @@ mod tests {
             let private = private_words(&["https://example.org/?to=Ana&hl=eng".to_string()], said);
             assert_eq!(check_text("type https://example.org/?to=Ana&hl=eng", &private), Err("typed_text"), "{said}");
             assert_eq!(check_text("click Ana", &private), Err("typed_text"), "{said}");
+        }
+        // Nor is it of the page because it goes with a name of the page, or because it is written like one of its words.
+        for address in ["https://example.org/?sort=Ana", "https://example.org/?to=Spa", "https://example.org/?name=Ita&sort=new"] {
+            let private = private_words(&[address.to_string()], "escríbele");
+            assert_eq!(check_text(&format!("type {address}"), &private), Err("typed_text"), "{address}");
         }
     }
 
