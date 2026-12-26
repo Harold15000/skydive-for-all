@@ -43,6 +43,7 @@ Install it to try it, instead of starting the program from the terminal: macOS g
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 python3 packaging/test_installers.py
+python3 tools/test_documents.py
 (cd sdk/python && python3 -m unittest discover -s tests)
 ```
 
@@ -96,6 +97,7 @@ Release 0.3.0 was built with Rust 1.99.1, and the one for macOS with Rust 1.100.
 | `src/run/` | From the voice and the watcher to the task loop, and what the capsule says |
 | `src/openai/` | The model, the live transcription and the spending |
 | `src/win/`, `src/linux/`, `src/mac/` | Capture, input, windows, microphone and capsule of each system |
+| `src/phone/`, `src/ios/`, `phone/` | To [drive an iPhone](IPHONE.md): from the computer, the engine inside its own app, and what goes on the phone |
 | `src/companion.rs`, `src/capsule.rs` | The drop, with its light in each state, and what the capsules of the three systems share |
 | `src/locale.rs` | The texts of the app in each language |
 | `packaging/`, `tools/` | The installers and the release |
