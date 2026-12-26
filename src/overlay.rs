@@ -510,11 +510,12 @@ mod tests {
             let head = (300..400).map(tall).max().unwrap();
             assert!(head as f64 > 2.2 * tall(200) as f64, "{width}: head {head}, shaft {}", tall(200));
             let point = with_pen(pen, shown(Shape::Point { at: Point::new(400.0, 300.0), label: None }), 1000.0, &fonts);
-            // The drop is below and to the right of the spot, with its corner on it.
-            assert!(point.at(410, 310).1 == 255 && point.at(401, 301).1 > 200, "{width}");
-            // On the other side, up to the ring, there is what is below.
-            let is_free = |x: usize| point.at(x, 290).1 == 0;
-            assert!((370..396).any(|x| is_free(x) && (350..x).any(|x| point.at(x, 290) == (BLUE, 255))), "{width}");
+            // What is inside of the ring is what they have to see: the drop touches it from outside, below and to the right.
+            let along = |by: f64| point.at((400.0 + by).round() as usize, (300.0 + by).round() as usize);
+            let (corner, drop) = (RING.max(2.5 * width) * std::f64::consts::FRAC_1_SQRT_2, POINTER.max(4.6 * width));
+            assert!((-6..=6).all(|by| along(f64::from(by)).1 == 0), "{width}");
+            assert_eq!(along(-corner), (BLUE, 255), "{width}");
+            assert!(along(corner + 1.0).1 > 200 && along(corner + 10.0).1 == 255 && along(corner + drop + 9.0).1 < 60, "{width}");
         }
     }
 
@@ -907,12 +908,13 @@ mod tests {
         let d = plan(&[shown(label)], &fonts, 1000.0, |_| monitor());
         let b = d.bounds.unwrap();
         // To the right of the drop, at its height.
-        assert!(b.max_x() > 100.0 + POINTER + GAP + 30.0, "{b:?}");
+        let beside = 100.0 + RING * std::f64::consts::FRAC_1_SQRT_2 + POINTER + GAP;
+        assert!(b.max_x() > beside + 30.0, "{b:?}");
         let mut c = Canvas::new(400, 300);
         d.paint(&mut c, &fonts, Point::new(0.0, 0.0), 1.0);
-        let y = 114;
-        let dark = (137..b.max_x() as usize).filter(|x| c.at(*x, y).0 == PANEL).count();
-        let light = (137..b.max_x() as usize).filter(|x| c.at(*x, y).0[0] > 200 && c.at(*x, y).0[1] > 200).count();
+        let y = 127;
+        let dark = (beside as usize..b.max_x() as usize).filter(|x| c.at(*x, y).0 == PANEL).count();
+        let light = (beside as usize..b.max_x() as usize).filter(|x| c.at(*x, y).0[0] > 200 && c.at(*x, y).0[1] > 200).count();
         assert!(dark > 5 && light > 0, "dark {dark} light {light}");
         // Near the right edge, the label moves to the left.
         let edge = Shape::Point { at: Point::new(790.0, 300.0), label: Some("Precio".into()) };

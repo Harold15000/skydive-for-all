@@ -760,12 +760,16 @@ pub fn layout(shown: &Shown, fonts: &Fonts, w: &Where, now: f64) -> Vec<Prim> {
         Shape::Point { at, label } => {
             let at = *at;
             ring(&mut out, at, ink.ring, p, ink);
-            // The drop touches the spot with its corner, from below and from the right, or from wherever there is room.
-            let towards = |at: f64, end: f64| if at + ink.pointer + 4.0 * pt <= end { 1.0 } else { -1.0 };
+            // The drop touches the ring with its corner, from below and from the right, or from wherever there is room. Not the spot: it
+            // would cover what they have to see.
+            let corner = ink.ring * std::f64::consts::FRAC_1_SQRT_2;
+            let reach = corner + ink.pointer;
+            let towards = |at: f64, end: f64| if at + reach + 4.0 * pt <= end { 1.0 } else { -1.0 };
             let towards = Point::new(towards(at.x, m.max_x()), towards(at.y, m.max_y()));
+            let tip = Point::new(at.x + towards.x * corner, at.y + towards.y * corner);
             let grown = 0.6 + 0.4 * p;
             let (across, casing) = (ink.pointer * grown, HALO_W * pt * grown);
-            out.push(Prim::Drop { tip: at, across, casing, towards, color: ink.color, alpha: p.sqrt() });
+            out.push(Prim::Drop { tip, across, casing, towards, color: ink.color, alpha: p.sqrt() });
             if let Some(label) = label.as_deref().filter(|l| !l.trim().is_empty()) {
                 let pt = sized(LABEL_EM).pt;
                 let em = LABEL_EM * pt;
@@ -773,10 +777,10 @@ pub fn layout(shown: &Shown, fonts: &Fonts, w: &Where, now: f64) -> Vec<Prim> {
                 let tw = measure(fonts.font(true), em, &text);
                 let (bw, bh) = (tw + 2.0 * PAD_X * pt, em * LINE_H + 2.0 * PAD_Y * pt);
                 // To the right of the drop, at its height; if it does not fit, on the other side.
-                let far = |has_drop: bool| if has_drop { ink.pointer.max(ink.ring + ink.out) } else { ink.ring + ink.out } + GAP * w.pt;
+                let far = |has_drop: bool| if has_drop { reach.max(ink.ring + ink.out) } else { ink.ring + ink.out } + GAP * w.pt;
                 let right = at.x + far(towards.x > 0.0);
                 let x = if right + bw <= m.max_x() { right } else { at.x - far(towards.x < 0.0) - bw };
-                let y = (at.y + towards.y * 0.52 * ink.pointer - bh / 2.0).clamp(m.y, (m.max_y() - bh).max(m.y));
+                let y = (tip.y + towards.y * 0.52 * ink.pointer - bh / 2.0).clamp(m.y, (m.max_y() - bh).max(m.y));
                 panel(&mut out, Rect::new(x, y, bw, bh), &[text], em, true, fonts, pt);
             }
         }
