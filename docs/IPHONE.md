@@ -159,8 +159,8 @@ With the simulator of that Mac, `ssh -N -L 47630:127.0.0.1:47630 mac` is enough,
 - **Pay, buy, subscribe, order or move money.** It gets things ready up to the last button, and that one is yours. Where there is
   one, it does not press Return in a form either, since that could press it. It knows those buttons by the words in them, in English,
   Spanish, Portuguese, French, German and Italian, or by a price next to a word that it does not know. When in doubt it leaves them to
-  you: the one of a booking that costs nothing too. In another language and without a price, or if it only says *Confirm*, what is left
-  is what the model has been told.
+  you: the one of a booking that costs nothing too. With none of that, as in another language without a price or if it only says
+  *Confirm*, what is left is what the model has been told.
 
 The hand listens only on the phone itself and on nothing without the key that it gets each time it is started, which is kept on the
 Mac in a file that only you can read and, for the app of the iPhone, in its own folder. If another app of the phone finds the hand, it
