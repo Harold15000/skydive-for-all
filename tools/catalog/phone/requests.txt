@@ -1469,6 +1469,17 @@ whatsapp-message|Dile a Alexa por WhatsApp que ponga música
 whatsapp-message|Ask Siri on WhatsApp
 whatsapp-message|Abre WhatsApp y dile a Siri que pare
 instagram-message|Write to customer support on Instagram
+shop-search|Sácame bicis de segunda mano en Wallapop
+social-search|Saca ideas de cocinas pequeñas en Pinterest
+watch-search|Saca Stranger Things en Netflix
+shop-search|Get me a phone case on Amazon
+shop-search|Get me some cheap trainers from Vinted
+shop-search|Pull up standing desks on Amazon
+shop-search|Sors-moi des vestes sur Vinted
+social-search|Pull up tattoo ideas on Pinterest
+spotify-play|Pon mi carpeta de favoritos en Spotify
+google-search|Search Google for how to make a folder on the iPhone
+youtube-play|Pon en YouTube cómo hacer una carpeta en el iPhone
 -|Manda un mail desde Gmail a Pablo con el resumen
 -|Hazme una nota en Google Docs con la lista de la compra
 -|Make me a note in Google Docs with the shopping list
@@ -1635,3 +1646,60 @@ instagram-message|Write to customer support on Instagram
 -|Zeig die Einstellungen auf Wallapop
 -|Mostra le impostazioni su Wallapop
 -|Mostra as definições no Wallapop
+-|Saca la app de Wallapop
+-|Saca el icono de Wallapop
+-|Saca mi foto de Wallapop
+-|Sácame del grupo de Facebook
+-|Pull my ad from Wallapop
+-|Pull my photo off Instagram
+-|Get my photo off Instagram
+-|Get me out of that Facebook group
+-|Get me off LinkedIn
+-|Get out of Amazon
+-|Get rid of Temu
+-|Pull Netflix off my home screen
+-|Get my jacket off Vinted
+-|Sors ma photo de Vinted
+-|Sors-moi du groupe Facebook
+-|Sors l'appli Vinted du dossier
+-|Hol mein Foto von Instagram runter
+-|Hol mich aus der Facebook-Gruppe
+-|Saca Netflix de la carpeta
+-|Saca Netflix del móvil
+-|Pull YouTube off the home screen
+-|Get Spotify off my phone
+-|Quita Wallapop del móvil
+-|Mets Netflix dans le dossier Films
+-|Put Netflix in a folder
+-|Pon Netflix en una carpeta
+-|Move Spotify to the second page
+-|Mete Spotify en la carpeta de música
+-|Metti Netflix nella cartella
+-|Tu Netflix in den Ordner
+-|Põe o Netflix na pasta
+-|Pon YouTube en la carpeta Vídeos
+-|Put YouTube in a folder
+-|Mets YouTube dans un dossier
+-|Metti YouTube in una cartella
+-|Põe o YouTube numa pasta
+-|Tu YouTube in einen Ordner
+-|Pon WhatsApp en la pantalla de inicio
+-|Put WhatsApp on the home screen
+-|Put Spotify on my home screen
+-|Mets Spotify sur l'écran d'accueil
+-|Metti Spotify nella schermata Home
+-|Põe o Spotify na tela inicial
+-|Pon Google Maps en la carpeta Viajes
+-|Put Waze in the travel folder
+-|Mete Uber en la carpeta Viajes
+-|Pon Glovo en la carpeta de comida
+-|Put Amazon in the shopping folder
+-|Mete ChatGPT en una carpeta
+-|Pon Instagram en la carpeta Social
+-|Put TikTok in a folder with Instagram
+-|Pon Chrome en el dock
+-|Put Spotify in the dock
+-|Busca la carpeta de fotos en Google
+-|Muestra Spotify en la pantalla de bloqueo
+-|Show WhatsApp on the lock screen
+-|Put Prime Video next to Netflix
