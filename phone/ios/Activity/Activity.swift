@@ -40,10 +40,11 @@ private extension ActivityViewContext<DoingAttributes> {
 }
 
 /// The small form of the island never changes while it works, and iOS does not fade it into itself each time that there is something to tell: it is on
-/// the screen that the engine looks at, and each picture that is different takes work.
+/// the screen that the engine looks at, and each picture that is different takes work. To iOS a drawing is another one each time, so this is a picture of
+/// it: `Sign(pose: .rest, size: 92 / 3)`, with its room.
 private struct Still: View {
     var body: some View {
-        Sign(pose: .rest, size: 31).contentTransition(.identity)
+        Image(.drop).padding(-23 / 3).contentTransition(.identity).accessibilityHidden(true)
     }
 }
 

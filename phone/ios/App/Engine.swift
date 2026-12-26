@@ -48,7 +48,9 @@ final class Engine {
 
     @ObservationIgnored private let live = Live()
     @ObservationIgnored private var isInFront = false
-    /// How many times it has been asked to listen from outside of the app.
+    /// It has been asked to listen from outside of the app, and is seeing whether it can.
+    @ObservationIgnored private var isComing = false
+    /// How many times it has done it.
     @ObservationIgnored private var times = 0
     /// What is asked for goes in its turn, and what can take seconds in another line: to stop never waits for a change in the settings.
     @ObservationIgnored private let orders = DispatchQueue(label: "skydive.orders", qos: .userInitiated)
@@ -185,7 +187,10 @@ final class Engine {
             await listen(false)
             return nil
         }
-        guard !isHeld else { return nil }
+        // Whoever asks again because it takes a moment has it on its way.
+        guard !isHeld, !isComing else { return nil }
+        isComing = true
+        defer { isComing = false }
         if let why = await lacks(toHear: true) { return why }
         let here = String(localized: "iOS does not let it listen from outside of the app. Here it can: talk.")
         // First what there is to see of it: iOS takes the sound away from who listens there without it.
@@ -194,10 +199,16 @@ final class Engine {
             live.call(false)
             return here
         }
+        // They have opened it in the meantime, and talk to it there.
+        guard !isHeld, !doing.handsFree else {
+            live.call(false)
+            return nil
+        }
         isCalled = true
         if let why = await answer(["what": "talk", "is": "pressed"]).why {
             isCalled = false
             live.call(false)
+            await Sound.giveBack()
             return why
         }
         guard await follow() else {

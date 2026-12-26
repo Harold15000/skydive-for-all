@@ -18,12 +18,17 @@ enum Sound {
     static func ask() async { _ = await AVAudioApplication.requestRecordPermission() }
 
     /// Whether iOS gives it now, for whoever has to know before the engine does. It can take a moment.
-    static func isGiven() async -> Bool {
+    static func isGiven() async -> Bool { await ahead(true) }
+
+    /// The engine is not going to have it after all.
+    static func giveBack() async { _ = await ahead(false) }
+
+    private static func ahead(_ isOn: Bool) async -> Bool {
         #if targetEnvironment(simulator)
         // The microphone there is that of the computer, and it is not opened just to know.
         return isAllowed == true
         #else
-        return await withCheckedContinuation { done in DispatchQueue.global(qos: .userInitiated).async { done.resume(returning: take(true)) } }
+        return await withCheckedContinuation { done in DispatchQueue.global(qos: .userInitiated).async { done.resume(returning: take(isOn)) } }
         #endif
     }
 
