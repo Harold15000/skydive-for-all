@@ -1348,9 +1348,13 @@ where it should be",
         if !there.is_some_and(|there| self.drops.refuses(&ctx.frame, now, there, window, || Some(from))) {
             return Ok(());
         }
+        // Let go where it was pressed, it can be a click on it. To take it away first and back would be worse: if its own list is the one
+        // that has moved, it would be dropped on the row that is there now.
+        let has_moved = self.held_at != from;
         self.slide(self.held_at, from, ctx.run)?;
         self.post(&InputAction::DragUp(from), ctx.run)?;
-        Err(refuse("stale", &format!("{ANOTHER_ROW}. What was held is back where it was"), Rejection::StaleTarget))
+        let end = if has_moved { "is back where it was" } else { "was let go where it was taken, which may have clicked it" };
+        Err(refuse("stale", &format!("{ANOTHER_ROW}. What was held {end}"), Rejection::StaleTarget))
     }
 
     /// A click where the image changed since the model looked. If only self-moving things changed (a video), pixels
@@ -2566,6 +2570,28 @@ mod tests {
         assert_eq!(does(&[("hold 40 18", 2), ("move 100 4", 1), ("release 168 110", 1)]), stale(up(40.0, 18.0)));
         // Once it is there, a list can make room for it.
         assert_eq!(does(&[("hold 40 18", 2), ("move 168 110", 2), ("release 168 110", 1)]), dropped);
+    }
+
+    /// With the mouse where it was pressed, to let it go is a click.
+    #[test]
+    fn what_is_let_go_where_it_was_taken_may_have_been_clicked() {
+        let told = |lines: &[&str]| {
+            let (mut exec, _, frames, ctx) = setup(7);
+            let ctx = StepContext { frame: folders(2), ..ctx };
+            *frames.0.lock().unwrap() = Some(folders(2));
+            assert!(exec.perform(&Step::parse("hold 40 18").unwrap(), &ctx).ran());
+            // The list moves.
+            *frames.0.lock().unwrap() = Some(folders(1));
+            let mut told = String::new();
+            for line in lines {
+                told = exec.perform(&Step::parse(line).unwrap(), &ctx).for_model();
+            }
+            told
+        };
+        for line in ["release 168 110", "move 168 110"] {
+            assert!(told(&[line]).ends_with(". What was held was let go where it was taken, which may have clicked it"), "{line}");
+        }
+        assert!(told(&["move 100 4", "release 168 110"]).ends_with(". What was held is back where it was"));
     }
 
     #[test]
