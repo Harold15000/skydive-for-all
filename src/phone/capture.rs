@@ -1105,20 +1105,21 @@ mod tests {
         assert!(is_grey(original(&bench.image())) && !bench.has_been_seen(colour("Bank")));
     }
 
-    /// It has none at first, and for most of the time that is waited for it the phone does not say what there is.
+    /// It has none at first, and for most of the time that is waited for it the phone does not say what there is. It is another app than the one of
+    /// the last test: the ones that are off limits are of the whole process.
     #[test]
     fn while_the_phone_says_nothing_nobody_knows_that_it_has_no_name() {
         let bench = bench();
         bench.image();
         {
             let mut phone = bench.fake.phone();
-            phone.install_untold("com.example.wqp", "");
-            phone.open("com.example.wqp");
+            phone.install_untold("com.example.jkd", "");
+            phone.open("com.example.jkd");
             phone.show(vec![Item::button("Bank", DONE)]);
             phone.later(300.0, |phone| phone.failing = vec!["/v1/state"]);
             phone.later(NAMELESS_MS, |phone| phone.failing.clear());
             phone.later(NAMELESS_MS + 600.0, |phone| {
-                let app = phone.apps.iter_mut().find(|app| app.id == "com.example.wqp");
+                let app = phone.apps.iter_mut().find(|app| app.id == "com.example.jkd");
                 app.unwrap().name = "Banco del Pueblo".into();
             });
         }
