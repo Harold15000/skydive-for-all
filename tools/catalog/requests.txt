@@ -4814,3 +4814,277 @@ netflix-keys|Überspring das Intro auf Netflix
 -|Get the file linked in the mail
 -|Search for the shop linked in the bio
 -|Put on the song linked in the message
+
+# From somebody who had not seen the phrases.
+whatsapp-message|oye mándale un wasap a Nerea que llego como veinte minutos tarde que no me esperen para pedir
+whatsapp-message|a ver dile a mi hermano Iker por whatsapp si al final se trae él el taladro o lo cojo yo
+whatsapp-message|que mamá ya está en casa y está bien eso pónselo a la tía Rosaura en el guasap
+whatsapp-message|can you whatsapp Priya and say the landlord finally answered
+whatsapp-message|um so I need Declan to know I've got his keys just send that on WhatsApp
+whatsapp-message|envoie sur WhatsApp à Margaux que je passe la prendre vers huit heures
+whatsapp-message|schreib dem Torben bei WhatsApp dass ich die Tickets schon habe
+whatsapp-message|manda um zap pra Thaís dizendo que o bolo já tá encomendado
+whatsapp-message|senti scrivi a Ludovica su whatsapp che stasera non ce la faccio proprio
+instagram-message|mándale un privado en insta a Carlota diciendo que me encantaron las fotos de la boda
+instagram-message|escríbele por instagram a Unai si sigue vendiendo la tabla
+instagram-message|oye al chico ese Adrián Peñalver ponle un md en el insta que si quedamos para lo del mural
+instagram-message|slide into Tamsin's DMs on insta and ask where she got that jacket
+instagram-message|DM Kofi on Instagram happy birthday man hope it's a good one
+instagram-message|envoie un message privé à Clémence sur insta pour lui dire que son expo était superbe
+instagram-message|Jannik auf Insta kurz schreiben ob er am Freitag auflegt
+instagram-message|responde não manda mensagem no insta pra Bia falando que topo o rolê de sábado
+instagram-message|manda un dm a Giorgia su instagram chiedendole il nome di quel ristorante
+messenger-message|dile a la señora Encarna por el messenger que el perro ya ha aparecido
+messenger-message|mensaje a Fermín en messenger de facebook mañana paso a por las cajas sobre las diez
+messenger-message|quiero preguntarle a Maite si aún tiene la cuna por messenger claro que es donde me habló
+messenger-message|message Auntie Bernice on Messenger that we landed safe and the kids slept the whole way
+messenger-message|hey could you ping Rowan on Facebook Messenger about whether the quiz is still on
+messenger-message|sur Messenger dis à Bastien que je lui rends son bouquin lundi
+messenger-message|sag Oma Hildegard über den Messenger dass wir Sonntag zum Essen kommen
+messenger-message|fala pro seu Valdir no Messenger que o portão já foi consertado
+messenger-message|scrivi su Messenger alla signora Fiorella che il pacco è dal portiere
+gmail-write|me haces un mail en gmail para el casero Don Eusebio que la caldera vuelve a perder agua
+gmail-write|gmail Simone at the gym and tell them I won't be renewing in January
+gmail-write|escreve um email no Gmail para a doutora Leonor a pedir a segunda via da receita
+social-post|publica en twitter que el metro lleva media hora parado y nadie dice nada
+social-post|pon un tuit que ponga por fin he aprobado el práctico a la quinta
+social-post|en threads quiero soltar que las torrijas deberían venderse todo el año
+social-post|tweet this the sunset over the car park was weirdly beautiful tonight
+social-post|I want to post on Threads asking if anyone else's sourdough just refuses to rise
+social-post|poste sur X que la boulangerie de ma rue a enfin rouvert
+social-post|hau auf Threads raus dass Montage abgeschafft gehören
+social-post|posta no X que hoje o mar estava um espelho
+social-post|metti un post su Threads con scritto cercasi quarto per calcetto giovedì sera
+youtube-play|ponme en youtube cómo se cambia la rueda de una bici
+youtube-play|quiero ver vídeos de gatos cayéndose en el tubo ese youtube vamos
+youtube-play|throw on a YouTube video of someone restoring an old rusty knife
+youtube-play|I could really use some twenty minute yoga for bad backs on YouTube right now
+youtube-play|mets-moi sur YouTube une recette de crêpes pour les nuls
+youtube-play|auf YouTube irgendwas über schwarze Löcher abspielen
+youtube-play|bota aí no YouTube os melhores golos da semana
+youtube-play|fammi vedere su YouTube un tutorial per fare il nodo alla cravatta
+wallapop-search|búscame una bici de segunda mano en wallapop por menos de cien euros
+wallapop-search|en wallapop sofás cerca de Getafe y que no pasen de ciento cincuenta
+wallapop-search|quiero ver las play cinco que hay en el walla ordenadas de la más barata a la más cara
+wallapop-search|anything like a used record player on Wallapop near Valencia under sixty
+wallapop-search|check Wallapop for surfboards newest listings first
+wallapop-search|sur Wallapop une poussette d'occasion à Barcelone à moins de quatre-vingts euros
+wallapop-search|auf Wallapop gebrauchte Nähmaschinen in Málaga die neuesten zuerst
+wallapop-search|vê no Wallapop se há uma guitarra usada até cinquenta euros
+wallapop-search|trovami su Wallapop un frigo usato a Madrid partendo dal più economico
+youtube-keys|pausa el vídeo un momento
+-|ponle a Gonzalo en telegram que ya he subido los apuntes a la carpeta
+-|necesito avisar a Ainhoa de que se cambia la reunión al jueves hazlo por el telegram porfa
+-|por telegram a Rubén buenos días crack te debo una caña
+-|shoot Marcus a Telegram saying the build passed on the third try lol
+-|Ingrid wants an answer so tell her on Telegram that Saturday works for me but not before noon
+-|tu peux dire à Théo sur Telegram que son colis est arrivé chez moi
+-|an Frieda über Telegram bin gleich da stell schon mal den Kaffee auf
+-|diz ao Gonçalo no Telegram que amanhã não há treino
+-|volevo far sapere a Matteo che ho prenotato il campo diglielo su Telegram
+-|escribe un correo a Patricia Ledesma diciéndole que adjunto no va nada todavía pero que el viernes tiene el presupuesto
+-|hay que contestar no perdón correo nuevo a Sergio Villalba asunto vacaciones y que cojo la segunda quincena de agosto
+-|write an email to Professor Hallorand asking for a two day extension because I've had the flu
+-|rédige un mail à madame Vasseur pour confirmer le rendez-vous de mardi matin
+-|ich brauch eine Mail an Herrn Brenneke dass die Rechnung doppelt gekommen ist
+-|mail a Riccardo Bellandi con scritto che la consegna slitta di una settimana
+-|ponme algo de Rosendo en el spotify que estoy limpiando
+-|dale a mi lista de correr
+-|me apetece escuchar un pódcast de historia en spotify uno de romanos a ser posible
+-|can you stick my discover weekly on
+-|play that new Lorde album on Spotify from the start
+-|balance un peu de jazz manouche sur Spotify pendant que je cuisine
+-|spiel mal die Playlist Sommer im Auto auf Spotify
+-|toca aquela do Jorge Ben no Spotify vai
+-|su Spotify mettimi Battisti mi raccomando a volume decente
+-|busca en netflix la serie esa de los ajedrecistas
+-|a ver si en prime está la peli del robot que cuida un ganso
+-|hay algo de miedo pero no mucho en hbo mira a ver
+-|find Paddington on Disney Plus or wherever it lives the kids are losing it
+-|is The Bear on Disney Plus can you check
+-|cherche sur Netflix un documentaire sur les pieuvres
+-|guck mal ob es auf Max die neue Staffel mit den Drachen gibt
+-|procura na Netflix uma comédia romântica leve pra hoje à noite
+-|su Prime Video c'è qualcosa con quel detective belga coi baffi cercamelo
+-|busca en tiktok recetas de freidora de aire
+-|mira a ver si encuentras a Lorena Castaño en linkedin la que trabajaba conmigo
+-|ideas para una habitación pequeña en pinterest enséñame
+-|look up what people are saying on X about the train strike
+-|try finding my old flatmate Jerome Adeyemi on Facebook
+-|sur TikTok trouve-moi des astuces pour détacher un canapé
+-|such auf Pinterest nach Balkon Deko mit wenig Sonne
+-|pesquisa no Instagram por tatuadores em Coimbra
+-|cercami su LinkedIn qualcuno che si chiama Alessia Ferrante e fa l'architetta
+-|búscame en amazon un cargador de esos que valen para todo
+-|a ver qué hay en vinted de abrigos de paño talla m
+-|en el temu ese mira fundas para el sofá
+-|I need a new shower head see what Amazon's got
+-|search Vinted for Doc Martens size six
+-|regarde sur Amazon les casques antibruit pour enfant
+-|zeig mir bei Temu Lichterketten für draußen
+-|procura na Amazon um tapete de ioga grosso
+-|su Vinted cerco una borsa di pelle marrone vintage
+-|pregúntale a chatgpt cuánto tiempo aguanta el arroz cocido en la nevera
+-|abre claude y que me explique lo de la cuota de autónomos como si tuviera diez años
+-|oye quiero que gemini me dé tres ideas para el regalo del amigo invisible
+-|ask Gemini why my basil keeps going yellow
+-|use Claude to help me word a polite complaint about the noisy neighbours
+-|demande à ChatGPT comment rattraper une mayonnaise ratée
+-|frag mal ChatGPT was ich aus Lauch und Feta kochen kann
+-|pergunta ao Gemini qual é a diferença entre IRS e IRC
+-|apri Claude e chiedigli di correggere il mio curriculum
+-|cómo llego al hospital de la Paz con el maps
+-|ponme el waze hasta casa de los abuelos en Cuenca
+-|necesito ir andando a la estación de Atocha guíame
+-|get me directions to the nearest petrol station on Waze
+-|how do I get to Brighton pier from here by bus Google Maps
+-|emmène-moi à la gare de Lyon avec Waze
+-|Google Maps Route zum Flughafen Hamburg ohne Autobahn
+-|como é que vou daqui até à Ribeira no Google Maps
+-|portami in via Garibaldi a Torino con Maps
+-|pídeme un uber para ir al aeropuerto
+-|que venga un uber a recogerme a la puerta del cine Capitol
+-|estoy reventado un uber hasta mi casa anda
+-|get me an Uber to King's Cross I'm running so late
+-|can an Uber pick me up from the dentist on Harrow Road
+-|commande un Uber pour aller au stade
+-|ich brauch ein Uber vom Hauptbahnhof zum Hotel Adler
+-|chama um Uber pra me levar na rodoviária
+-|mi serve un Uber dalla stazione di Bologna fino alla fiera
+-|búscame sushi en glovo que hoy no cocino
+-|a ver qué farmacias o algo así no mejor hamburgueserías que haya en glovo abiertas ahora
+-|me muero por un kebab míralo en el glovo
+-|find me a poke bowl on Glovo
+-|I fancy Thai tonight what's on Glovo
+-|regarde sur Glovo s'il y a une pizzeria encore ouverte
+-|such mir auf Glovo eine gute Ramen Bude
+-|procura açaí no Glovo
+-|su Glovo voglio del gelato al pistacchio trovami una gelateria
+-|busca en google a qué hora cierra el Mercadona los sábados
+-|míralo en chrome cuánto mide la torre de Hércules
+-|googlea síntomas de alergia al níquel
+-|google how long you can park on a single yellow line
+-|look up in Chrome whether foxes can climb fences
+-|cherche sur Google la date des soldes d'hiver
+-|google mal wie man Rotweinflecken rauskriegt
+-|pesquisa no Google quando é a próxima lua cheia
+-|cerca su Chrome il significato della parola apotropaico
+-|léeme los wasaps que tengo sin leer
+-|borra el último mensaje que le mandé a Nerea
+-|silencia el grupo del cole una semana que no puedo más
+-|cógelo cógelo que es la llamada de mi madre por whatsapp
+-|cambia mi foto de perfil de instagram por la última de la galería
+-|cierra spotify que me está comiendo la batería
+-|actualiza el netflix que me da error
+-|desinstala temu ya estoy harta de notificaciones
+-|cuánto cuesta youtube premium al mes
+-|qué es exactamente threads nunca me he enterado
+-|dale me gusta a la foto de Carlota
+-|sigue a ese cocinero en tiktok
+-|sube esta foto a mi historia de insta
+-|quiero colgar un reel con el vídeo de la nieve
+-|quítale las notificaciones a messenger pero no a whatsapp
+-|cancela el pedido de glovo que me he equivocado de dirección
+-|date de baja de la suscripción de disney plus antes de que cobren
+-|apunta una nota que diga revisar los correos de gmail el lunes
+-|mándale a Iker la foto del contador por whatsapp
+-|comparte mi ubicación con Rosaura por telegram
+-|oye tú sabes hacer tortilla de patatas
+-|no abras tiktok que me lío y no estudio
+-|al final no le mandes nada a Gonzalo
+-|he quedado con Claude el sábado recuérdamelo
+-|este verano queremos ir al Amazonas apúntalo en la lista de viajes
+-|pásame a gmail el pdf que me han enviado por wasap
+-|por qué spotify suena cuando abro maps
+-|pon el modo oscuro en twitter
+-|bloquea al tío ese que me escribe en messenger
+-|me ha llegado algo de Vinted o no
+-|cuál es mi contraseña de netflix
+-|copia el enlace de youtube y guárdalo en notas
+-|archiva el chat de Ainhoa en telegram
+-|sal del grupo de la comunidad
+-|deja de seguir a mi ex en instagram y en facebook también
+-|acepta la solicitud de amistad de Fermín
+-|valora con cinco estrellas al conductor de uber
+-|cuántos datos me ha gastado tiktok este mes
+-|abre el bluetooth que quiero escuchar spotify en el altavoz
+-|siguiente canción
+-|sube el volumen que no oigo el waze
+-|vacía la papelera de gmail
+-|borra el historial de búsquedas de chrome
+-|reenvía el correo de la aseguradora a Patricia
+-|pon en favoritos el anuncio de wallapop que estaba mirando
+-|ha contestado alguien a mi tuit
+-|elimina la publicación que he puesto antes en threads
+-|llama a Maite por messenger con vídeo
+-|no quiero usar el uber voy en metro así que nada
+-|recuérdame a las seis que tengo que escribirle a Lorena
+-|qué me has entendido antes cuando he dicho lo de glovo
+-|no me busques nada en google solo dime qué hora es
+-|actualiza el maps y luego cierra chrome
+-|read me the last email from Simone
+-|answer the WhatsApp call and put it on speaker
+-|how do I turn off autoplay on Netflix
+-|unfollow that account on X it's just adverts
+-|is Gemini free or do you have to pay
+-|cancel my Uber I found a lift
+-|take a note saying ask Priya about the Vinted parcel
+-|don't send that message to Declan actually scrap it
+-|send the holiday video to Kofi on Telegram
+-|my friend Claude is calling put them through
+-|force close Instagram it's frozen again
+-|how much storage is WhatsApp using
+-|save that YouTube video for later
+-|delete the Spotify playlist called gym rubbish
+-|don't use Google Maps I know the way just play nothing
+-|why does Facebook keep opening Chrome when I tap a link
+-|move Glovo and Uber into the same folder
+-|log me out of Amazon on this computer
+-|mute Rowan's stories on insta
+-|I've got an interview with Amazon on Monday put it in my calendar
+-|can you hear me alright or is Spotify too loud
+-|take the screenshot from Messenger and attach it to a Gmail draft
+-|coupe les notifications de Telegram jusqu'à demain
+-|supprime l'appli Temu de mon téléphone
+-|est-ce que ChatGPT garde mes conversations
+-|envoie ma position à Margaux sur WhatsApp
+-|annule mon abonnement Spotify s'il te plaît
+-|n'envoie rien à Bastien finalement
+-|qu'est-ce que Théo m'a répondu sur Messenger
+-|change la langue de Netflix en anglais
+-|raccroche l'appel WhatsApp
+-|mets un cœur sur la photo de Clémence sur Instagram
+-|ferme Chrome et Gmail j'ai fini
+-|lies mir die Telegram Nachrichten von Frieda vor
+-|wie viel kostet Disney Plus gerade
+-|stell Instagram so ein dass mein Profil privat ist
+-|lösch den Termin und auch die Mail in Gmail dazu
+-|schick Torben das Foto vom Zettel über WhatsApp
+-|was ist eigentlich Wallapop
+-|nimm den Anruf nicht an
+-|folg dem Kanal auf YouTube
+-|meine Bestellung bei Amazon stornieren
+-|bitte nicht Waze benutzen und auch nicht Maps ich frag einfach jemanden
+-|warum läuft Spotify weiter wenn ich Netflix aufmache
+-|apaga a conversa do Gonçalo no Telegram
+-|quanto é que custa o Uber One por mês
+-|atende a chamada do Messenger
+-|sai da minha conta do Instagram neste computador
+-|manda pra Thaís o comprovante em pdf pelo zap
+-|grava um story no insta não espera eu mesmo gravo depois
+-|cancela o pedido do Glovo que demora demais
+-|muda o tema do WhatsApp e do Telegram pra escuro
+-|anota aí que a senha do Gmail está no caderno azul
+-|desliga a reprodução automática do YouTube
+-|o TikTok está a travar o telemóvel todo fecha isso
+-|cancella la mail che ho appena ricevuto da Temu
+-|togli il silenzioso al gruppo di calcetto su WhatsApp
+-|come si fa a disdire Prime senza perdere le foto su Amazon
+-|rispondi alla chiamata di Ludovica
+-|non pubblicare niente su X per favore era solo un pensiero
+-|condividi la mia posizione con Matteo ma non su Messenger usa WhatsApp
+-|aggiorna Spotify e Netflix stanotte quando è in carica
+-|chi è Claude quello dell'intelligenza artificiale
+-|salva la foto che mi ha mandato Giorgia su Instagram nella galleria
+-|metti like al video e iscriviti al canale
+-|quante notifiche ho su LinkedIn

@@ -1233,7 +1233,9 @@
      "open|launch Telegram … and write =to {name}",
      "Telegram and message|text|tell|ask|dm|ping",
      "Telegram send|text|tell|ask|dm|ping {name}",
-     "Telegram write =to {name}"
+     "Telegram write =to {name}",
+     "{reason} so|and tell|ask|text|message =her|him|them =on|in|by|via|through|with Telegram",
+     "slide {name} dms|dm|inbox =on|in|by|via|through|with Telegram"
     ],
     "es": [
      "manda un mensaje a {nombre} por Telegram",
@@ -1255,7 +1257,9 @@
      "un mensaje|mensajito|dm|md|privado|directo =por|en|de Telegram =a|al|para {nombre}",
      "mensaje|mensajito|dm|md|privado|directo =por|en|de Telegram =a|al|para {nombre}",
      "Telegram =a|al {nombre}",
-     "{nombre} dile|diles|ponle|ponles|escríbele|mándale|pregúntale|avísale|cuéntale =por Telegram"
+     "{nombre} dile|diles|ponle|ponles|escríbele|mándale|pregúntale|avísale|cuéntale =por Telegram",
+     "{texto} díselo|mándaselo|pónselo|escríbeselo|envíaselo|cuéntaselo|coméntaselo … =por|en|con Telegram",
+     "… ponle|mándale|escríbele|déjale|envíale mensaje|mensajito|dm|md|privado =por|en|de Telegram"
     ],
     "fr": [
      "envoie un message à {nom} sur Telegram",
@@ -1274,7 +1278,8 @@
      "Telegram envoie|dis|demande|préviens",
      "Telegram écris =à|au|aux {nom}",
      "un message|mp|dm =à|au|aux|pour {nom} =sur|par|dans|avec|via Telegram",
-     "un message|mp|dm =sur|par|dans|avec|via Telegram =à|au|aux|pour {nom}"
+     "un message|mp|dm =sur|par|dans|avec|via Telegram =à|au|aux|pour {nom}",
+     "{texte} dis|envoie|écris =le|la =lui|leur =sur|par|dans|avec|via Telegram"
     ],
     "de": [
      "schick {Name} eine Nachricht auf Telegram",
@@ -1301,7 +1306,8 @@
      "richte {=Name} =auf|über|per|bei|in|im|mit|via Telegram",
      "eine Nachricht|DM =an {Name} =auf|über|per|bei|in|im|mit|via Telegram",
      "eine Nachricht|DM =auf|über|per|bei|in|im|mit|via Telegram =an {Name}",
-     "Telegram =an {Name}"
+     "Telegram =an {Name}",
+     "{Text} sag|schreib|schick =ihm|ihr|ihnen =das|es =auf|über|per|bei|in|im|mit|via Telegram"
     ],
     "pt": [
      "manda uma mensagem para {nome} no Telegram",
@@ -1320,7 +1326,8 @@
      "Telegram manda|envia|diz|avisa|pergunta",
      "Telegram escreve =a|à|ao|aos|às|para|pra|pro {nome}",
      "uma mensagem|msg|dm =a|à|ao|aos|às|para|pra|pro {nome} =no|pelo|por|na|via Telegram",
-     "uma mensagem|msg|dm =no|pelo|por|na|via Telegram =a|à|ao|aos|às|para|pra|pro {nome}"
+     "uma mensagem|msg|dm =no|pelo|por|na|via Telegram =a|à|ao|aos|às|para|pra|pro {nome}",
+     "{texto} manda|diz|fala|avisa|conta =isso|isto =a|à|ao|aos|às|para|pra|pro {=nome} =no|pelo|por|na|via Telegram"
     ],
     "it": [
      "manda un messaggio a {nome} su Telegram",
@@ -1340,7 +1347,8 @@
      "Telegram scrivi =a|ad|al|allo|alla|agli|alle|ai|all|per {nome}",
      "un messaggio|dm =a|ad|al|allo|alla|agli|alle|ai|all|per {nome} =su|in|via|tramite|con Telegram",
      "un messaggio direct|privato =a|ad|al|allo|alla|agli|alle|ai|all|per {nome} =su|in|via|tramite|con Telegram",
-     "un messaggio|dm =su|in|via|tramite|con Telegram =a|ad|al|allo|alla|agli|alle|ai|all|per {nome}"
+     "un messaggio|dm =su|in|via|tramite|con Telegram =a|ad|al|allo|alla|agli|alle|ai|all|per {nome}",
+     "{testo} diglielo|dillo|scriviglielo|mandaglielo|scrivilo … =su|in|via|tramite|con Telegram"
     ]
    },
    "not": [
@@ -1664,7 +1672,12 @@
     "fondo de",
     "el fondo",
     "de fondo",
-    "toque de"
+    "toque de",
+    "capturas",
+    "pantallazo",
+    "screenshots",
+    "bildschirmfoto",
+    "schermata"
    ],
    "app": "Telegram",
    "steps": [
