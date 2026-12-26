@@ -1421,6 +1421,7 @@ mod tests {
         assert_eq!(wrong(&tested, true), Vec::<String>::new());
         assert_eq!(wrong(&all, false), Vec::<String>::new());
         let (missed, theirs) = (wrong(&all, true), all.iter().filter(|(name, _)| *name != "-").count());
+        println!("{} of {theirs} do not find theirs:\n{}", missed.len(), missed.join("\n"));
         assert!(theirs > 100 && missed.len() * 20 < theirs, "{} of {theirs}:\n{}", missed.len(), missed.join("\n"));
     }
 
@@ -1473,6 +1474,7 @@ mod tests {
                     missed.push(what);
                 }
             }
+            println!("{} of {asked} do not find theirs:\n{}", missed.len(), missed.join("\n"));
             // Nobody can write all the ways to ask for something.
             assert!(missed.len() * 20 < asked, "{} of {asked}:\n{}", missed.len(), missed.join("\n"));
         }

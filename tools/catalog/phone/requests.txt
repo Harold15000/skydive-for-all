@@ -213,6 +213,14 @@ google-search|Procura no Google a farmácia de serviço
 google-search|Cerca su Google gli orari del museo
 
 # Of the same apps, or of the phone, and for none of them.
+-|Pon Chrome en pantalla completa
+-|Such das Google-Dokument mit den Reisekosten
+-|in meiner Google-Tabelle mit den Mitgliedern fehlt noch Petra Schulz, trag die unten ein
+-|kannst du mir ein Google Formular erstellen wo sich die Leute fürs Sommerfest eintragen können
+-|quanto ho speso a novembre, guarda nel foglio Google delle spese
+-|Mira quién me ha escrito en Instagram
+-|Mets un pouce en l'air à cette série sur Netflix
+-|Passa al piano base di Netflix
 -|Abre WhatsApp
 -|Abre Spotify
 -|Open Netflix
@@ -578,3 +586,496 @@ google-search|vedi un po' su Google quanto vive una tartaruga
 -|efface mon historique de recherche Google
 -|apri una scheda in incognito su Chrome
 -|coloca o Chrome como navegador padrão
+
+# From somebody who had seen none of the phrases.
+whatsapp-message|oye dile a Marisa por WhatsApp que ya he salido del curro y que en 20 minutos estoy en su portal que vaya bajando
+whatsapp-message|mándale un wasap a Toño y pregúntale si al final trae él las sillas
+whatsapp-message|WhatsApp para Begoña felicidades guapa esta noche te llamo sin falta
+whatsapp-message|could you let Priya know on WhatsApp that the plumber's coming Thursday instead of Wednesday
+whatsapp-message|WhatsApp Declan I'm stuck behind a tractor gonna be late
+whatsapp-message|préviens Solène sur WhatsApp que j'ai oublié mes clés que je l'attends en bas de l'immeuble et que je me gèle
+whatsapp-message|schreib der Annika mal eben per WhatsApp dass ich das Brot schon mitgebracht habe
+whatsapp-message|manda um zap pro Caio falando que eu já paguei a quadra e ele me deve 30 reais
+whatsapp-message|scrivi a Ginevra su WhatsApp che il treno ha mezz'ora di ritardo e di non aspettarmi per cena
+telegram-message|bueno pues ponle un Telegram a Iker y le dices que la asamblea del club se pasa al martes
+telegram-message|cuéntale a Nuria por Telegram que me ha llegado su paquete y que está todo perfecto
+telegram-message|por Telegram a Julián que me pase la dirección del taller cuando pueda
+telegram-message|shoot Marcus a Telegram the spare key is under the blue plant pot
+telegram-message|I need Olena to know my flight got moved and I land at 6:40 now so if you could send that on Telegram that'd be great
+telegram-message|tu peux dire à Bastien sur Telegram que je lui rends sa perceuse samedi ?
+telegram-message|Telegram an Jonas bin heute nicht beim Training mein Knie spinnt wieder
+telegram-message|diz à Leonor pelo Telegram que a chave ficou com a vizinha do segundo andar
+telegram-message|fai sapere a Tommaso su Telegram che domani si gioca alle 8 e non alle 7
+instagram-message|háblale a Vega por Insta y dile que el vestido se lo presto cuando quiera
+instagram-message|un privado en Instagram a Rubén qué pasada las fotos de Islandia me muero de envidia
+instagram-message|mensaje de Instagram a Carlota sigues vendiendo las entradas del concierto
+instagram-message|DM Talia on Insta where did you get those boots I need them
+instagram-message|drop Kofi a message on Instagram congrats on the new studio man it looks unreal
+instagram-message|envoie un message privé à Maëlys sur Insta dis-lui que je suis partante pour le shooting de dimanche
+instagram-message|frag bitte die Leonie über Instagram ob sie noch Karten für Samstag übrig hat
+instagram-message|me faz um favor manda uma DM no Insta pra Rayssa perguntando quanto ela cobra pelo bolo de pote
+messenger-message|a mi tía Paqui dile por el Messenger que las fotos del bautizo han salido preciosas
+messenger-message|abre Messenger y ponle a Gonzalo que le guardo el sofá hasta el viernes
+messenger-message|hay que avisar a Lourdes por Messenger de que se suspende la excursión mándaselo tú porfa
+messenger-message|send Auntie Carol something on Messenger saying the parcel arrived and the kids love it
+messenger-message|on Facebook Messenger tell Shauna the pram's still available
+messenger-message|écris à Gisèle via Messenger que la brocante est repoussée au 15
+messenger-message|kannst du dem Torsten im Messenger Bescheid geben dass die Winterreifen noch zu haben sind und dass er sie am Samstag abholen kann
+messenger-message|vorrei ringraziare zia Franca su Messenger dille che la torta era buonissima e che è già finita
+gmail-write|redacta un correo con Gmail para la gestoría diciendo que esta semana sin falta les llevo las facturas del trimestre y el recibo del alquiler
+gmail-write|desde mi Gmail escríbele a Ramiro asunto presupuesto de la cocina y pon que lo aceptamos
+gmail-write|hágame el favor de mandarle un email por Gmail a la profesora de mi nieto que mañana no va a clase que está con fiebre
+gmail-write|use Gmail to tell my landlord the boiler's leaking again and I need someone here by Friday
+gmail-write|new Gmail to Fiona subject Thursday's interview and write I'll be there at ten thanks for the reminder
+gmail-write|fais un mail au syndic avec Gmail pour dire que l'ascenseur est encore en panne
+gmail-write|eine Mail über Gmail an Frau Petersen ich muss den Termin am Montag leider absagen
+gmail-write|preciso de enviar um e-mail pelo Gmail ao Rodrigo a dizer que o contrato segue assinado amanhã
+gmail-write|apri Gmail e manda due righe all'avvocato Conti per chiedergli a che punto è la pratica
+social-post|pon en Twitter que por fin ha dejado de llover en Santander y que ya era hora
+social-post|cuelga esto en Threads hoy he corrido mis primeros 10 kilómetros y sigo viva
+social-post|escribe un tuit en X que diga vaya partidazo el de anoche todavía no me lo creo
+social-post|tweet this on X the new ramen place on Dock Street is worth every penny
+social-post|can you stick something on Threads for me it should say decaf is just sad bean water
+social-post|balance sur Twitter que le métro est encore en rade et que c'est la troisième fois cette semaine
+social-post|mach mal einen Post auf Threads erster Schnee in Leipzig und ich natürlich ohne Handschuhe
+social-post|posta aí no X que o show de ontem foi o melhor do ano sem discussão
+social-post|metti su Threads oggi ho finito di scrivere il mio primo romanzo e sto ancora tremando
+youtube-play|ponme en YouTube algún vídeo de cómo arreglar una cisterna que pierde agua
+youtube-play|YouTube el videoclip de Despechá
+youtube-play|quiero ver a Bluey en YouTube porfa porfa
+youtube-play|pull up that lofi girl stream on YouTube would you
+youtube-play|play Queen on YouTube no wait make it the whole Live Aid set
+youtube-play|pourriez-vous me mettre une vidéo de yoga pour débutants sur YouTube
+youtube-play|ich will auf YouTube die Sendung mit der Maus gucken die Folge mit dem Flugzeug
+youtube-play|bota Evidências do Chitãozinho e Xororó no YouTube aí pra mim
+youtube-play|fammi sentire Zitti e buoni dei Måneskin su YouTube
+spotify-play|algo cañero de Extremoduro en Spotify que me estoy durmiendo
+spotify-play|venga va ponme el unplugged de Nirvana entero en el Spotify
+spotify-play|en Spotify dale a la lista esa que se llama domingos de resaca
+spotify-play|throw on some Fleetwood Mac on Spotify while I do the dishes
+spotify-play|Spotify my running playlist please
+spotify-play|mets le dernier Stromae sur Spotify
+spotify-play|spiel mir über Spotify das Album Mensch von Grönemeyer
+spotify-play|toca aquela do Djavan no Spotify Flor de Lis eu acho
+spotify-play|dai mettimi un po' di Battisti su Spotify che sto cucinando
+watch-search|mira a ver si está El laberinto del fauno en Netflix
+watch-search|esta noche toca La casa del dragón ábremela en HBO
+watch-search|búscame Cars en Disney Plus que los niños están insoportables
+watch-search|is Knives Out on Amazon Prime can you find it for me
+watch-search|let's watch The Crown on Netflix season two if you can
+watch-search|trouve-moi Le Comte de Monte-Cristo sur Prime Video celui avec Pierre Niney
+watch-search|gibt's Dark noch bei Netflix dann mach die Serie bitte an
+watch-search|queria ver o Encanto no Disney Plus com os miúdos
+watch-search|stasera ci guardiamo il primo Harry Potter su HBO Max fallo partire
+social-search|ideas de uñas para Nochevieja en Pinterest búscame unas cuantas
+social-search|a ver qué sale en TikTok sobre freidoras de aire
+social-search|necesito encontrar en LinkedIn gente que trabaje en logística en Zaragoza
+social-search|look up sourdough scoring patterns on Instagram
+social-search|see what comes up on X about the Eurovision final
+social-search|la page Facebook du club de rando de Grenoble tu peux me la trouver
+social-search|such mal bei TikTok nach Meal Prep mit Kichererbsen
+social-search|procura no Pinterest quartos de bebé em tons de verde
+social-search|cercami Elodie su Instagram la cantante
+shop-search|¿hay alguna bici estática baratita en Wallapop cerca de aquí?
+shop-search|bombillas inteligentes en Amazon las más baratas que haya
+shop-search|mi hija quiere un abrigo de lana color camel de la 42 échale un ojo a Vinted
+shop-search|okay so find me a cheap phone tripod on Temu one that folds up small
+shop-search|does Amazon have a replacement lid for the Ninja blender have a look
+shop-search|je cherche des bottines en daim sur Vinted pointure 38
+shop-search|würdest du bitte bei Amazon nach einem leisen Ventilator fürs Schlafzimmer schauen
+shop-search|olha eu tava querendo uma capa pro sofá de três lugares dá uma espiada na Temu
+shop-search|avrei bisogno di un seggiolino da bici usato dai un'occhiata su Wallapop
+ask-ai|pregúntale al ChatGPT cuánto aguanta el arroz cocido en la nevera
+ask-ai|que Gemini me explique la diferencia entre renta fija y variable como si tuviera 10 años
+ask-ai|¿podrías pedirle a Claude un menú semanal sin gluten para cuatro?
+ask-ai|ask Claude whether it's worth refinancing a mortgage with five years left
+ask-ai|get ChatGPT to come up with a name for my dog walking business nothing cheesy
+ask-ai|dis euh tu pourrais demander à Gemini pourquoi le ciel devient rouge le soir ma fille veut savoir
+ask-ai|was meint Gemini wie man Rotwein aus einem weißen Teppich rauskriegt
+ask-ai|podias pedir ao Claude um resumo da Revolução dos Cravos em cinco frases
+ask-ai|chiedi a ChatGPT che vino sta bene con il baccalà alla vicentina
+route|llévame con el Waze a la playa de Bolonia
+route|eh cómo llego al hospital La Paz desde aquí míralo en Google Maps
+route|sácame en Google Maps el camino andando hasta el Mercado Central
+route|navigate to the nearest gas station with Waze
+route|um I'm meeting friends at the Barbican and I've no idea where it is can you get me there with Google Maps
+route|emmène-moi à la gare de Perpignan avec Waze
+route|Google Maps bitte einmal zum Schloss Neuschwanstein
+route|traça aí no Waze o caminho pra rodoviária do Tietê
+route|come si arriva a Siena senza fare l'autostrada fammelo vedere su Google Maps
+ride|Uber a Atocha ya
+ride|cuánto me costaría un Uber hasta la calle Larios
+ride|corre que pierdo el avión búscame un Uber al aeropuerto del Prat
+ride|I'm way too tired to walk find me an Uber back to Camden
+ride|we need an Uber to the Royal Infirmary as quick as you can
+ride|il me faudrait un Uber pour aller place Bellecour
+ride|einen Uber bitte zum Berliner Hauptbahnhof
+ride|chama um Uber pro shopping Iguatemi por favor
+ride|senti vedi se c'è un Uber per Trastevere siamo in quattro
+food|tengo un hambre que me muero busca sushi en Glovo
+food|qué restaurantes indios hay en el Glovo
+food|Glovo pollo asado con patatas
+food|check Glovo for somewhere that does decent pad thai
+food|I fancy a kebab open Glovo and see who's got one
+food|regarde sur Glovo s'il y a une bonne pizzeria ouverte
+food|welcher Mexikaner liefert bei Glovo noch um diese Uhrzeit
+food|vê na Glovo onde é que há francesinhas aqui perto
+food|trovami una poke su Glovo che ho solo mezz'ora di pausa
+google-search|busca en Google a qué hora cierra el Mercadona los sábados
+google-search|métete en Chrome y mira recetas de croquetas de jamón
+google-search|mírame en el Google cuántos habitantes tiene Teruel
+google-search|google how to get candle wax out of a tablecloth
+google-search|in Chrome look up the train strike dates for January
+google-search|cherche sur Google les horaires de la piscine municipale de Nantes
+google-search|gib mal in Chrome Rezept für Käsespätzle ein
+google-search|pesquisa no Google quanto tá o dólar hoje
+google-search|mi faresti il piacere di guardare su Google come si pota un limone in vaso
+-|rispondi a Nicolò nei direct di Instagram che va benissimo e ci vediamo sotto casa sua
+-|responde pro Valdir no Messenger que a bicicleta já foi vendida
+-|léeme el último WhatsApp de Charo
+-|no le mandes nada a Fermín por WhatsApp que ya se lo digo yo en persona
+-|how do I turn off the blue ticks on WhatsApp
+-|archive la conversation WhatsApp avec le plombier
+-|erinner mich heute Abend daran der Sabine auf WhatsApp zu antworten
+-|sai do grupo do condomínio no WhatsApp que eu não aguento mais aquela gente
+-|quítame las notificaciones del canal de chollos de Telegram
+-|ayer le escribí a Sonia por Telegram y todavía no me ha contestado
+-|delete the voice note I just sent Gareth on Telegram
+-|stell bei Telegram ein dass keiner meine Handynummer sieht
+-|muda a minha foto de perfil no Telegram
+-|crea un canale Telegram per la squadra di calcetto
+-|quién me ha dejado de seguir en Instagram este mes
+-|make my Instagram account private
+-|qu'est-ce que Léa m'a répondu sur Insta
+-|blockier diesen komischen Typen auf Instagram der mir ständig schreibt
+-|lascia stare non mandare più niente a Riccardo su Instagram
+-|borra el chat de Messenger con el del piso de alquiler
+-|apunta que esta tarde tengo que escribir a Damián por el Messenger
+-|Messenger keeps showing me as active can you switch that off
+-|qui est en ligne sur Messenger en ce moment
+-|faz uma chamada de vídeo no Messenger para a avó Alzira
+-|silenzia Messenger fino a domani mattina
+-|¿me ha llegado algo de Hacienda al Gmail?
+-|vacía la carpeta de spam de Gmail
+-|change ma signature dans Gmail il y a encore mon ancien poste
+-|die Mail an Herrn Krüger ist längst raus die hab ich gestern mit Gmail geschickt
+-|arquiva todos os e-mails de promoções do Gmail
+-|leggimi l'ultima mail di Beatrice su Gmail
+-|elimina el último tuit que puse en X que tiene una falta de ortografía
+-|cuántos me gusta lleva mi publicación de Threads
+-|I've quit Twitter twice and I always end up going back it's pathetic
+-|ne publie rien sur Threads pour l'instant je veux relire d'abord
+-|schalte bei X die Mitteilungen von Leuten ab denen ich nicht folge
+-|salva nei segnalibri questo post di X
+-|baja el volumen de YouTube que está el niño dormido
+-|suscríbeme a este canal de YouTube y activa la campanita
+-|clear my YouTube watch history
+-|lad das Video vom Grillabend auf YouTube hoch aber bitte nur privat
+-|ativa as legendas em português nesse vídeo do YouTube
+-|quanto costa al mese YouTube Premium
+-|añade esta canción a mi lista de Spotify del coche
+-|dame de baja del Spotify que ya no lo uso
+-|set a sleep timer on Spotify for half an hour
+-|c'est quoi le titre qui passe là sur Spotify
+-|Spotify ist schon wieder teurer geworden das ist doch eine Frechheit
+-|baixa esse podcast no Spotify pra eu ouvir depois no avião
+-|los subtítulos de Netflix me salen en inglés cámbialos a español
+-|qué día me cobran lo de HBO Max
+-|add a kids profile on Prime Video
+-|enlève Emily in Paris de ma liste Netflix
+-|a série da Netflix que o Nuno me recomendou era uma seca adormeci no primeiro episódio
+-|segnati che devo vedere Shogun su Disney Plus appena ho una sera libera
+-|guárdame este reel de Instagram en la carpeta de recetas
+-|el otro día encontré en Facebook a un compañero del cole qué ilusión
+-|mon fils ne doit pas passer plus d'une heure par jour sur TikTok
+-|leg auf Pinterest eine neue Pinnwand für den Garten an
+-|aceita todos os convites pendentes no LinkedIn
+-|disattiva i ricordi di Facebook non li voglio vedere
+-|por dónde va el paquete que pedí en Amazon el lunes
+-|quiero vender en Vinted la chaqueta vaquera que ya no me pongo
+-|I want to return the headphones I bought on Amazon
+-|ändere bei Amazon die Lieferadresse auf die von meiner Mutter
+-|nunca mais compro nada na Temu veio tudo partido
+-|di' al tizio di Wallapop che il prezzo della lampada non è trattabile
+-|¿se pueden borrar de golpe todos mis chats de ChatGPT?
+-|mi hermana le pregunta hasta la hora a Gemini está enganchadísima
+-|switch the Claude app to dark mode
+-|résilie mon abonnement ChatGPT Plus
+-|wo finde ich in der Gemini App meine alten Chats
+-|troca a voz do ChatGPT essa aí é muito chata
+-|recuérdame mañana mirar el tráfico en Waze antes de salir para Cuenca
+-|el Waze no para de hablar quítale la voz
+-|report a crash on Waze just past the roundabout
+-|télécharge la carte de la Corse dans Google Maps pour l'avoir hors connexion
+-|lösch meinen Standortverlauf in Google Maps
+-|aggiorna l'indirizzo di casa su Waze che ci siamo trasferiti
+-|menudo conductor me tocó anoche en el Uber todo el viaje hablando por el móvil
+-|donne cinq étoiles à mon dernier chauffeur Uber
+-|mein Uber sollte seit zehn Minuten da sein wo bleibt der denn
+-|a Uber cobrou-me duas vezes a viagem de ontem
+-|dov'è la ricevuta della corsa Uber di ieri sera
+-|el pedido de Glovo ha llegado frío quiero que me devuelvan el dinero
+-|dónde anda el repartidor de Glovo
+-|don't bother with Glovo tonight we've got loads of leftovers
+-|comment on contacte le service client de Glovo
+-|põe a morada do escritório na Glovo em vez da de casa
+-|togli la carta scaduta dal mio account Glovo
+-|limpia el historial de búsquedas de Google de hoy
+-|bookmark this page in Chrome
+-|remets Chrome en français il est passé en anglais tout seul
+-|öffne in Chrome einen neuen Inkognito Tab
+-|não precisas de pesquisar isso no Google já sei a resposta
+
+# From somebody who looked for what the phrases take and should not.
+ask-ai|Pregunta a ChatGPT un tuit sobre la feria
+ask-ai|Ask ChatGPT, how do I boil an egg
+ask-ai|Ask Gemini what photosynthesis is
+google-search|Busca Wallapop en Google
+ask-ai|Chiedi a Gemini cos'è la fotosintesi
+ride|Commande-moi un Uber pour l'aéroport
+ask-ai|Demande à ChatGPT, comment faire une omelette
+ask-ai|Demande à Gemini ce qu'est la photosynthèse
+ask-ai|Frag ChatGPT wie man Reis kocht
+ask-ai|Frag ChatGPT, was die Hauptstadt von Peru ist
+ask-ai|Frag ChatGPT, was heute los ist
+ask-ai|Frag ChatGPT, wie man Eier kocht
+ask-ai|Frag ChatGPT: wie kocht man Reis
+ask-ai|Frag Gemini wie man Reis kocht
+ask-ai|Frag Gemini, was die Hauptstadt von Peru ist
+ask-ai|Frag Gemini, wie man Eier kocht
+ask-ai|Frag Gemini, wie man Reis kocht
+ask-ai|Nutz ChatGPT um einen Brief zu übersetzen
+ask-ai|Pergunta ao Gemini o que é a fotossíntese
+ask-ai|Pregunta a ChatGPT qué es la fotosíntesis
+ask-ai|Pregunta a Gemini qué es la fotosíntesis
+ask-ai|Pregúntale a ChatGPT, cómo se hace una tortilla
+ask-ai|Pregúntale a Gemini qué es la fotosíntesis
+ride|Pídeme un Uber para ir al aeropuerto
+ride|Ruf mir ein Uber nach Hause
+whatsapp-message|Schreib Ana über WhatsApp, dass ich komme
+spotify-play|Such über Spotify entspannte Musik
+ride|Was kostet ein Uber zum Bahnhof
+whatsapp-message|No Instagram, please: just text Ana on WhatsApp that I'm late
+whatsapp-message|No Telegram, send it to Ana on WhatsApp
+telegram-message|No, Telegram. Send Ana a message
+whatsapp-message|Manda un WhatsApp a Ana, no Instagram
+spotify-play|no Spotify pon Mediterráneo
+social-post|Publica en Threads, no X, que cerramos
+social-post|Post on Threads, no X, that we are closed
+shop-search|Procura uma bicicleta no Wallapop
+telegram-message|Manda uma mensagem à Ana no Telegram
+social-post|Publica no X que fechamos
+social-post|Publica no Threads que fechamos
+-|Escribe un tuit en Notas para publicarlo luego
+-|Escribe un tuit en Notas sobre la feria
+-|Escribe un tuit en mis notas
+-|Write a tweet in Notes about the fair
+-|Write me a tweet about the fair and show it to me
+-|Write a tweet for me to review
+-|Escribe un tuit y enséñamelo antes de publicarlo
+-|Escribe un tuit pero no lo publiques
+-|Haz un tuit con la foto que acabo de hacer
+-|Lee el último tuit de Ana
+-|Pon el tuit de Ana en favoritos
+-|Post a letter to my mum
+-|Tweet at Ana that the shop is closed
+-|Comparte mi pantalla en X
+-|Comparte este artículo en X con Ana
+-|Retuitea a Ana
+-|Share the X link with Ana on WhatsApp
+-|Ask Claude if he is coming tonight
+-|Ask Claude to call me back
+-|Ask Claude what time he is arriving
+-|Demande à Claude quand il arrive
+-|Demande à Claude à quelle heure il arrive
+-|Demande à Claude de m'appeler
+-|Demande à Claude s'il a fini
+-|Demande à Claude si elle a reçu le colis
+-|Frag Claude, ob er kommt
+-|Frag Claude, wann er kommt
+-|Chiedi a Claude quando arriva
+-|Pregúntale a Claude a qué hora llega
+-|Pregúntale a Claude si viene a cenar
+-|Pergunta ao Claude a que horas chega
+-|Pregunta a Gemma si viene
+-|Dile a Claude que me llame
+-|Pide a Claude que me llame
+-|Abre Mensajes y pregunta a Claude si viene
+-|Escribe a Claude que ya voy
+-|Open the page linked in the email
+-|Open the site linked in Ana's message
+-|Find the article linked in the newsletter
+-|Find the recipe linked in the video
+-|Show me the page linked in this note
+-|Show me the photo linked in the email
+-|Look up the paper linked in the footnote
+-|Check the address linked in the invitation
+-|Get the file linked in the mail
+-|Search for the shop linked in the bio
+-|Put on the song linked in the message
+-|Pide una pizza por Uber Eats
+-|Pide en Uber Eats una hamburguesa
+-|Order sushi on Uber Eats
+-|Open Uber Eats and find sushi
+-|How much did my last Uber cost
+-|Cuánto me costó el último Uber
+-|Dime dónde está mi Uber
+-|Where is my Uber
+-|Call my Uber driver
+-|Llama al conductor de Uber
+-|Reclama a Uber el último viaje
+-|Mándale a Ana el enlace de mi viaje de Uber
+-|Paga el Uber
+-|Quita la tarjeta de Uber
+-|Comparte mi ubicación en Google Maps con Ana
+-|Dime a qué hora cierra el Prado en Google Maps
+-|Reserva mesa por Google Maps
+-|Quita el historial de Google Maps
+-|Pon una reseña en Google Maps
+-|Descarga el mapa de Madrid en Google Maps
+-|Quita Netflix de la pantalla de inicio
+-|Cancela mi suscripción a Netflix
+-|Cambia el perfil de Netflix
+-|Dime qué hay nuevo en Netflix
+-|Cuánto cuesta Netflix
+-|Quita Friends de mi lista en HBO
+-|Borra el historial de Netflix
+-|Baja el brillo mientras veo Netflix
+-|Pon subtítulos en Netflix
+-|Put subtitles on Netflix
+-|Turn on subtitles on Netflix
+-|Turn off autoplay on Netflix
+-|Pause Netflix
+-|Pause Spotify
+-|Baja el volumen de Spotify
+-|Turn the volume of Spotify down
+-|Pon la siguiente en Spotify
+-|Crea una lista en Spotify que se llame Fiesta
+-|Like this song on Spotify
+-|Put this song in my Spotify playlist
+-|Qué suena en Spotify
+-|What is playing on Spotify
+-|Cuánto cuesta Spotify Premium
+-|Follow Rosalía on Spotify
+-|Sigue a Rosalía en Spotify
+-|Cancela mi pedido de Glovo
+-|Dónde está mi pedido de Glovo
+-|Where is my Glovo order
+-|Repite mi último pedido de Glovo
+-|Pon una reclamación en Glovo
+-|Devuelve el pedido de Amazon
+-|Dónde está mi pedido de Amazon
+-|Where is my Amazon order
+-|Track my Amazon package
+-|Return my last Amazon order
+-|Mira mis pedidos en Amazon
+-|Mira mis pedidos de Amazon
+-|Check my orders on Amazon
+-|Show me my orders on Amazon
+-|Enséñame mi carrito en Amazon
+-|Show my Amazon cart
+-|Check my messages on Vinted
+-|Mira mis mensajes en Vinted
+-|Mira los mensajes de Wallapop
+-|Contesta al comprador en Wallapop
+-|Sube mi bici a Wallapop
+-|Put my bike on Wallapop
+-|Vende mi bici en Wallapop
+-|Pon a la venta la lámpara en Vinted
+-|Baja el precio de mi bici en Wallapop
+-|Look at my notifications on Instagram
+-|Mira mis notificaciones en Instagram
+-|Check my DMs on Instagram
+-|Look at my messages on LinkedIn
+-|Mira quién ha visto mi perfil en LinkedIn
+-|Show me my profile on Instagram
+-|Show me who liked my photo on Instagram
+-|Mira cuántos seguidores tengo en Instagram
+-|Check how many followers I have on TikTok
+-|Dale me gusta al último vídeo de Ana en TikTok
+-|Sigue a la NASA en Instagram
+-|Follow NASA on Instagram
+-|Unfollow Ana on Instagram
+-|Deja de seguir a Ana en Instagram
+-|Bloquea a Ana en Instagram
+-|Block Ana on Facebook
+-|Sube esta foto a Instagram
+-|Publica una foto en Instagram
+-|Publica una historia en Instagram
+-|Upload a story to Instagram
+-|Comparte esta foto en Facebook
+-|Post on Facebook that we are closed
+-|Publica en Facebook que cerramos
+-|Publica en LinkedIn que cambio de trabajo
+-|Publica en Instagram que cerramos
+-|Ask Ana for her Instagram
+-|Ask Ana if she is on Facebook
+-|Bestell über Lieferando eine Pizza
+-|Busca una bici, no Wallapop
+-|Cuánto dinero tengo en Wallapop
+-|Dile a Ana que lo he visto en Facebook
+-|Dile a mis seguidores de Instagram que mañana hay sorteo
+-|Dis à Ana que je l'ai vu sur Facebook
+-|Drop Messenger from the dock
+-|Entra en Wallapop y mira mis notificaciones
+-|Erstell über Drive einen Ordner
+-|Erstell über Google Docs ein neues Dokument
+-|Erstell über Google Drive einen Ordner
+-|Escribe a Ana, no Instagram, que le molesta
+-|Escribe en Instagram que hoy cerramos
+-|Escribe instagram.com
+-|Escribe la contraseña de Instagram
+-|Escribe un anuncio para Instagram
+-|Escribe un mensaje de cumpleaños en el Facebook de Ana
+-|Escribe un mensaje en mi Facebook que diga que cerramos
+-|Escribe un texto para Instagram sobre la feria
+-|How do I change my password on Wallapop
+-|Ich brauche ein Buch über Rom
+-|Kannst du über WhatsApp Ana schreiben, dass ich komme
+-|Leg über Drive einen Ordner an
+-|Mach über Google Sheets eine neue Tabelle
+-|Manda un mensaje a Ana, no Telegram, WhatsApp
+-|Mira en Wallapop el estado de mi pedido
+-|Mira mis ventas en Wallapop
+-|Pon música, no Spotify
+-|Publica que cerramos, no X
+-|Quanto ganhei no Wallapop
+-|Ruf über FaceTime meine Mutter an
+-|Sag Ana dass ich es auf Facebook gesehen habe
+-|Schreib Ana über Signal, dass ich komme
+-|Schreib zehn Hashtags für Instagram
+-|Scrivi ad Ana, no Instagram
+-|Send a message to Ana, no Instagram please
+-|Starte über Google Meet eine Besprechung
+-|Starte über Google ein Meet
+-|Such über Booking ein Hotel in Rom
+-|Tell my followers on Facebook that we are closed
+-|Was habe ich auf Wallapop verkauft
+-|Was kostet über Nacht das Parkhaus am Bahnhof
+-|What is my username on Wallapop
+-|Write a Messenger clone in Python
+-|Write a message on Facebook for my birthday
+-|Write an Instagram ad for my bakery
+-|Write ten hashtags for Instagram
+-|Write to Ana, but no Instagram
+-|das Google-Dokument nicht als PDF speichern
+-|Écris une légende pour Instagram
+-|Überspring das Intro auf Netflix
+-|Send Ana a message, no Telegram
+-|No me escribas en Instagram
+-|Por favor no Instagram, mándale un correo a Ana
+-|Escribe a Ana, no por Instagram
+-|Escribe a Ana, no en Instagram
+-|Mi hijo no Spotify
+-|Play some music, no Spotify
+-|Play Imagine, no Spotify please
+-|Search for a bike, no Wallapop
+-|Busca una cafetera, no Amazon
+-|Find a coffee maker, no Amazon please
+-|Cerca una bici, no Wallapop
+-|Cerca una caffettiera, no Amazon
+-|Manda un messaggio ad Ana, no Telegram
+-|Post that the shop is closed, no X
+-|Publica que cerramos, no Threads
+-|Pregunta la capital de Perú, no ChatGPT
+-|Ask what the capital of Peru is, no ChatGPT

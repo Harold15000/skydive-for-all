@@ -4451,3 +4451,318 @@ wallapop-search|Apri Wallapop e cerca una lampada da tavolo
 -|Coloca a minha mota à venda no Wallapop
 -|Metti in vendita la bici su Wallapop
 -|Enséñame mis favoritos de Wallapop
+
+# From somebody who looked for what the phrases take and should not.
+messenger-message|Message the seller on Facebook
+whatsapp-message|No Instagram, please: just text Ana on WhatsApp that I'm late
+whatsapp-message|No Telegram, send it to Ana on WhatsApp
+whatsapp-message|Manda un WhatsApp a Ana, no Instagram
+wallapop-search|Procura uma bicicleta no Wallapop
+whatsapp-message|Schreib Ana über WhatsApp, dass ich komme
+youtube-play|Spiel auf YouTube eine Doku über Wale
+netflix-keys|Auf Netflix den Vorspann überspringen
+page-to-pdf|Druck die Seite über Chrome als PDF
+page-to-pdf|Druck über Chrome die Seite als PDF
+whatsapp-message|Eine Nachricht über WhatsApp an Ana schicken
+docs-new|Erstell ein Dokument über Vulkane in Google Docs
+docs-new|Erstell ein Google Dokument über Katzen
+sheets-new|Erstell eine Google Tabelle über meine Ausgaben
+docs-new|Erstell in Google Docs ein Dokument über Vulkane
+drive-new-folder|Erstell über Drive einen Ordner
+docs-new|Erstell über Google Docs ein neues Dokument
+drive-new-folder|Erstell über Google Drive einen Ordner
+calendar-event|Erstell über Google Kalender einen Termin am Freitag um zehn
+hotels|Find über Google Hotels in Rom
+whatsapp-message|Frag Jonas über WhatsApp, ob er kommt
+whatsapp-message|Gib Jonas über WhatsApp Bescheid
+drive-new-folder|Leg über Drive einen Ordner an
+calendar-event|Leg über Google Kalender einen Termin für Freitag an
+sheets-new|Mach über Google Sheets eine neue Tabelle
+youtube-play|Mach über YouTube Bohemian Rhapsody an
+whatsapp-message|Nachricht über WhatsApp an Ana
+docs-new|Neues Google Dokument über Katzen
+whatsapp-message|Sag Jonas über WhatsApp, dass ich komme
+browser-dark|Schalte in Chrome über die Einstellungen den Dunkelmodus ein
+whatsapp-message|Schick Jonas über WhatsApp Bescheid
+whatsapp-message|Schick eine Nachricht über WhatsApp an Ana
+gmail-write|Schick über Gmail eine Mail an Ana
+whatsapp-message|Schick über WhatsApp eine Nachricht an Ana
+instagram-message|Schreib Ana auf Instagram über das Treffen
+whatsapp-message|Schreib Ana auf WhatsApp eine Nachricht über das Treffen
+messenger-message|Schreib Oma auf Messenger über das Treffen
+instagram-message|Schreib Oma über Instagram, dass wir da sind
+messenger-message|Schreib Oma über Messenger, dass wir da sind
+docs-new|Schreib ein Google Doc über Katzen
+gmail-write|Schreib eine E-Mail über Gmail an Ana
+gmail-write|Schreib eine Mail an Ana über das Treffen mit Gmail
+gmail-write|Schreib mit Gmail eine Mail an Ana über das Treffen
+gmail-write|Schreib über Gmail eine E-Mail an Ana
+gmail-write|Schreib über Gmail eine Mail an Ana
+instagram-message|Schreib über Instagram an Lea, dass ich komme
+messenger-message|Schreib über Messenger an Oma, dass wir da sind
+whatsapp-message|Schreib über WhatsApp an Ana, dass ich komme
+page-to-pdf|Speicher die Seite über Chrome als PDF
+page-to-pdf|Speicher die Seite über das Menü als PDF
+page-to-pdf|Speicher über Chrome die Seite als PDF
+youtube-play|Spiel Bohemian Rhapsody über YouTube
+youtube-play|Spiel ein Video über Katzen auf YouTube
+youtube-play|Spiel über YouTube Bohemian Rhapsody
+meet-new|Start ein neues Meeting über Meet
+meet-new|Starte ein Meeting über Google Meet
+meet-new|Starte über Google Meet eine Besprechung
+meet-new|Starte über Google ein Meet
+wallapop-search|Such auf Wallapop über den Browser ein Fahrrad
+hotels|Such über Google ein Hotel in Rom
+calendar-event|Trag über Google Kalender einen Termin ein
+calendar-event|Trag über Google Kalender einen Zahnarzttermin ein
+gmail-write|Über Gmail eine Mail an Ana schicken
+gmail-write|Über Gmail eine Mail an Ana schreiben
+calendar-event|Über Google Kalender einen Termin eintragen
+netflix-keys|Überspring das Intro auf Netflix
+-|Write an essay on Instagram and teenagers
+-|Write a report on Instagram's growth
+-|Write a paragraph on how Instagram works
+-|Write my Instagram handle in the form
+-|Write an Instagram ad for my bakery
+-|Write ten hashtags for Instagram
+-|Write me a content plan for Instagram
+-|Write a tagline for my Instagram
+-|Write a script for my next Instagram live
+-|Write my Instagram password in the box
+-|Send my Instagram link to Ana
+-|Send Ana my Instagram
+-|Send the Instagram link to Ana by WhatsApp
+-|Send the ad to Instagram
+-|Send feedback to Instagram
+-|Write to Instagram support
+-|Tell Ana my Instagram
+-|Ask Ana for her Instagram
+-|Ask for Ana's Instagram
+-|Tell Ana I'm not on Instagram
+-|Drop Instagram from the list
+-|Drop the Instagram tab into the other window
+-|Shoot an Instagram clip
+-|Text Ana my Instagram handle
+-|Text Ana the name of my Instagram
+-|Message Ana the link to my Instagram
+-|Ask Google how to delete Instagram
+-|Ask who follows me on Instagram
+-|Tell my followers on Instagram that the shop is closed
+-|Escribe un texto para Instagram sobre la feria
+-|Escribe un anuncio para Instagram
+-|Escríbeme un copy para Instagram
+-|Escribe diez hashtags para Instagram
+-|Escribe un guion para Instagram
+-|Escribe mi usuario de Instagram en el formulario
+-|Escribe la contraseña de Instagram
+-|Escribe ideas de contenido para Instagram
+-|Escribe Instagram en el buscador
+-|Escribe Instagram en la barra de direcciones
+-|Escribe instagram.com
+-|Escribe www.instagram.com en el navegador
+-|Envía el enlace de mi Instagram a Ana
+-|Manda mi Instagram a Ana
+-|Manda a Ana mi Instagram
+-|Manda la app de Instagram a la papelera
+-|Mándame el enlace de Instagram
+-|Envía una queja a Instagram
+-|Escribe a soporte de Instagram
+-|Pregunta a Ana si tiene Instagram
+-|Dile a Ana que me siga en Instagram
+-|Dile a Ana que mire mi Instagram
+-|Avisa a mis seguidores en Instagram de que hoy cerramos
+-|Dile a mis seguidores de Instagram que mañana hay sorteo
+-|Escribe en Instagram que hoy cerramos
+-|Escribe algo en Instagram
+-|Escribe en mi Instagram que hoy cerramos
+-|Pon en Instagram que hoy cerramos
+-|Contesta a Ana en Instagram
+-|Responde al último mensaje de Instagram
+-|Abre Instagram y dime quién me ha escrito
+-|Abre Instagram y mira mis mensajes
+-|Abre Instagram y escribe hola
+-|Écris un texte pour Instagram
+-|Écris une légende pour Instagram
+-|Écris dix hashtags pour Instagram
+-|Écris mon pseudo Instagram dans le formulaire
+-|Envoie mon Instagram à Ana
+-|Demande à Ana son Instagram
+-|Schreib einen Text für Instagram
+-|Schreib zehn Hashtags für Instagram
+-|Schreib eine Werbung für Instagram
+-|Schick Ana mein Instagram
+-|Frag Ana nach ihrem Instagram
+-|Escreve um texto para o Instagram
+-|Escreve uma legenda para o Instagram
+-|Manda o meu Instagram à Ana
+-|Scrivi un testo per Instagram
+-|Scrivi una didascalia per Instagram
+-|Scrivi dieci hashtag per Instagram
+-|Manda il mio Instagram ad Ana
+-|Ask Ana if she is on Facebook
+-|Tell my followers on Facebook that we are closed
+-|Tell everyone on Facebook that we are closed
+-|Text Ana the link of my Facebook
+-|Send Ana a message with my Facebook
+-|Send a message to the Facebook page of the town hall
+-|Send a WhatsApp message to Ana with my Facebook link
+-|Write a message for my Facebook wall
+-|Write a message on Facebook for my birthday
+-|Write a message on my Facebook
+-|Write a birthday message on Ana's Facebook
+-|Escribe un mensaje en Facebook felicitando a Ana
+-|Escribe un mensaje de cumpleaños en el Facebook de Ana
+-|Escribe un mensaje en mi Facebook que diga que cerramos
+-|Dile a Ana que mire Facebook
+-|Dile a Ana que mire mi Facebook
+-|Dile a mis amigos de Facebook que hoy cerramos
+-|Pregunta a Ana si tiene Facebook
+-|Pregunta a Ana si está en Facebook
+-|Pregunta en Facebook si alguien tiene una bici
+-|Dile a Ana que he puesto las fotos en Facebook
+-|Dile a Ana que lo he visto en Facebook
+-|Dis à Ana que je l'ai vu sur Facebook
+-|Sag Ana dass ich es auf Facebook gesehen habe
+-|Diz à Ana que vi no Facebook
+-|Write Messenger in the search box
+-|Install Messenger and tell me
+-|Drop Messenger from the dock
+-|Escribe un messenger de prueba
+-|Escribe un programa de Messenger en Python
+-|Write a Messenger bot
+-|Write a Messenger clone in Python
+-|Send me the Messenger link
+-|How do I change my password on Wallapop
+-|How does shipping work on Wallapop
+-|How does shipping work on Wallapop?
+-|What is my username on Wallapop
+-|How do I get my money on Wallapop
+-|How do I withdraw my money on Wallapop
+-|Show me my purchases on Wallapop
+-|Show my sales on Wallapop
+-|Show me what I have for sale on Wallapop
+-|Check Wallapop for answers
+-|Check on Wallapop if anyone has answered
+-|Check if Ana has answered on Wallapop
+-|Get my money from Wallapop
+-|Find out who bought my bike on Wallapop
+-|Cuánto dinero tengo en Wallapop
+-|Cuántos seguidores tengo en Wallapop
+-|Mira mis compras en Wallapop
+-|Mira mis ventas en Wallapop
+-|Mira mi monedero en Wallapop
+-|Mira en Wallapop si me han contestado
+-|Mira si me han contestado en Wallapop
+-|Mira en Wallapop cuánto he ganado
+-|Enséñame mis productos en Wallapop
+-|Enséñame lo que tengo puesto en Wallapop
+-|Ver mis productos en Wallapop
+-|Entra en Wallapop y mira si alguien ha contestado
+-|Entra en Wallapop y mira mis notificaciones
+-|Abre Wallapop y mira si tengo ofertas
+-|Busca trabajo en Wallapop
+-|Busca las oficinas de Wallapop en Barcelona
+-|Busca el teléfono de atención al cliente de Wallapop
+-|Busca Wallapop en Google
+-|Busca opiniones sobre Wallapop
+-|Mira en Wallapop el estado de mi pedido
+-|Mira el estado de mi paquete en Wallapop
+-|Cuánto cobra de comisión Wallapop
+-|Cuánto cobran de comisión en Wallapop
+-|Wie funktioniert der Versand auf Wallapop
+-|Was habe ich auf Wallapop verkauft
+-|Combien j'ai gagné sur Wallapop
+-|Quanto ganhei no Wallapop
+-|Quanto ho guadagnato su Wallapop
+-|No, Telegram. Send Ana a message
+-|Send Ana a message, no Telegram
+-|Send a message to Ana, no Instagram please
+-|Write to Ana, but no Instagram
+-|No me escribas en Instagram
+-|Manda un mensaje a Ana, no Telegram, WhatsApp
+-|Por favor no Instagram, mándale un correo a Ana
+-|Escribe a Ana, no por Instagram
+-|Escribe a Ana, no en Instagram
+-|Escribe a Ana, no Instagram, que le molesta
+-|Mi hijo no Spotify
+-|no Spotify pon Mediterráneo
+-|Pon música, no Spotify
+-|Play some music, no Spotify
+-|Play Imagine, no Spotify please
+-|Search for a bike, no Wallapop
+-|Busca una bici, no Wallapop
+-|Busca una cafetera, no Amazon
+-|Find a coffee maker, no Amazon please
+-|Cerca una bici, no Wallapop
+-|Cerca una caffettiera, no Amazon
+-|Manda un messaggio ad Ana, no Telegram
+-|Scrivi ad Ana, no Instagram
+-|Post that the shop is closed, no X
+-|Publica que cerramos, no X
+-|Publica que cerramos, no Threads
+-|Publica en Threads, no X, que cerramos
+-|Post on Threads, no X, that we are closed
+-|Pregunta la capital de Perú, no ChatGPT
+-|Ask what the capital of Peru is, no ChatGPT
+-|Manda uma mensagem à Ana no Telegram
+-|Publica no X que fechamos
+-|Publica no Threads que fechamos
+-|Ruf über FaceTime meine Mutter an
+-|Ruf über Telegram Jonas an
+-|Ruf Mama über FaceTime an
+-|Such über Safari ein Rezept für Kartoffelsuppe
+-|Bestell über Lieferando eine Pizza
+-|Bestell über Amazon eine Lampe
+-|Bestell über Glovo eine Pizza
+-|Buch über Booking ein Hotel in Rom
+-|Such über Spotify entspannte Musik
+-|Such über Google ein Restaurant in Berlin
+-|Such Videos über Katzen auf TikTok
+-|Über Rom will ich alles wissen
+-|Über Ostern nach Wien
+-|Über WhatsApp schreib Ana, dass ich komme
+-|Was kostet über Nacht das Parkhaus am Bahnhof
+-|Erzähl mir was über Rom und über Paris
+-|Zeig mir etwas über Astronomie und über den Mond
+-|Lies mir den Artikel vor, über den wir gesprochen haben
+-|Mach die Musik aus, über Kopfhörer geht nichts
+-|Such ein Buch über Rom
+-|Ich brauche ein Buch über Rom
+-|Ein Podcast über Geschichte bitte
+-|Hol über die Kamera den QR-Code
+-|Wie viel kostet über Weihnachten ein Flug nach Rom
+-|Frag ChatGPT über Rom aus
+-|Frag ChatGPT, was es über Quantenphysik weiß
+-|Bestell mir ein Uber zum Flughafen
+-|Schreib eine Notiz über das Treffen
+-|Schreib mir einen Text über Berlin
+-|Eine Notiz über das Treffen am Montag
+-|Übersetz mir das ins Englische
+-|Überweise Ana zehn Euro
+-|Überprüf meine Mails
+-|Mach mir eine Übersicht über meine Termine
+-|Erinner mich, über den Vertrag zu reden
+-|Schick über AirDrop das Foto an Lena
+-|Navigier mich über die Autobahn nach Köln
+-|Zeig mir den Weg nach Köln über die Landstraße
+-|Über Google Maps den Weg zum Zoo zeigen
+-|Kannst du über WhatsApp Ana schreiben, dass ich komme
+-|Mach eine Präsentation über Vulkane in Google Slides
+-|Mach in Google Slides eine Präsentation über Vulkane
+-|Mach über Chrome ein neues Tab auf
+-|Schalte über die Einstellungen den Dunkelmodus ein
+-|Such auf YouTube ein Video über Katzen
+-|Such auf YouTube ein Video über Vulkane
+-|Such auf YouTube nach Videos über Vulkane
+-|Such bei Google über Vulkane
+-|Such über Booking ein Hotel in Rom
+-|Such über Google Maps den Weg nach Berlin
+-|Such über Wallapop ein Fahrrad
+-|Such über YouTube ein Video über Vulkane
+-|Zeig mir Hotels in Rom über Booking
+-|Zeig über Google Maps den Weg nach Berlin
+-|Öffne Chrome und mach über das Menü den Dunkelmodus an
+-|Öffne über Chrome einen Inkognito-Tab
+-|Öffne über Google Docs ein neues Dokument
+-|Über WhatsApp Ana schreiben, dass ich komme
+-|Über WhatsApp eine Nachricht an Ana schicken
