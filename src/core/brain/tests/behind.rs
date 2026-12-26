@@ -4,6 +4,7 @@
 use super::*;
 use crate::core::brain::behind::Gone;
 use crate::core::geometry::Rect;
+use crate::core::safety::{ElementRef, Target};
 use crate::core::screen::{Bgra, SIGNATURE_CELLS};
 use crate::core::testkit::OneScreen;
 
@@ -956,9 +957,11 @@ fn what_has_got_there_is_not_sent_again_in_another_way() {
     const BUTTON: &[&[&str]] = &[&["type hola"], &["click 100 50", "done"], &["type hola\\n", "done"]];
     const EARLIER: &[&[&str]] = &[&["key enter"], &["key tab", "done"], &["key enter", "done"]];
     const CLICKED_EARLIER: &[&[&str]] = &[&["click 100 50"], &["key tab", "done"], &["click 104 52", "done"]];
+    // With something written it may be to send that, and it may be to delete one more.
+    const CLICKED_BEFORE_A_TEXT: &[&[&str]] = &[&["click 100 50"], &["click 330 30"], &["type Ana", "done"], &["click 100 50", "done"]];
     const DRAG: &[&[&str]] = &[&["drag 100 50 300 150", "done"], &["drag 104 52 300 150", "done"]];
     const HELD: &[&[&str]] = &[&["drag 100 50 300 150", "done"], &["hold 104 52", "move 300 150", "release 300 150", "done"]];
-    for replies in [RETURN, LINE_BREAK, TEXT, BUTTON, EARLIER, CLICKED_EARLIER, DRAG, HELD] {
+    for replies in [RETURN, LINE_BREAK, TEXT, BUTTON, EARLIER, CLICKED_EARLIER, CLICKED_BEFORE_A_TEXT, DRAG, HELD] {
         let (end, sent, after) = checked(replies);
         assert_eq!((end.kind, end.note.as_deref()), STILL_MISSING, "{replies:?}: {after:?}");
         assert!(!sent.is_empty() && after.is_empty(), "{replies:?}: {after:?}");
@@ -974,7 +977,11 @@ fn what_has_never_been_sent_is_put_right() {
     const NOT_DRAGGED: &[&[&str]] = &[&["click 100 50", "done"], &["drag 100 50 300 150", "done"]];
     const FORM: &[&[&str]] =
         &[&["click 330 30"], &["type Ana"], &["click 330 60"], &["type Ruiz", "done"], &["click 330 30"], &["type Ana", "done"]];
-    for replies in [ANOTHER, NOT_SENT, NOT_DRAGGED, FORM] {
+    // The Return that was for something else before.
+    const NEXT: &[&[&str]] = &[&["type hola\\n"], &["type adiós", "done"], &["key enter", "done"]];
+    const SEARCH: &[&[&str]] = &[&["type zapatos", "key enter"], &["key ctrl+a"], &["type camisas", "done"], &["key enter", "done"]];
+    const BY_THE_CHECK: &[&[&str]] = &[&["type hola\\n", "done"], &["type adiós", "key enter", "done"]];
+    for replies in [ANOTHER, NOT_SENT, NOT_DRAGGED, FORM, NEXT, SEARCH, BY_THE_CHECK] {
         let (end, _, after) = checked(replies);
         assert_eq!(end.kind, EventKind::Finished, "{replies:?}");
         assert!(!after.is_empty(), "{replies:?}");
@@ -1004,7 +1011,7 @@ fn only_what_was_sent_is_sent_again() {
     let are_again = |gone: &[Gone], scale: f64, lines: &[&str]| {
         let display = Rect::new(0.0, 0.0, 400.0 * scale, 200.0 * scale);
         let frame = Frame::from_image(Bgra::filled(400, 200, 200, 200, 200), display, now_ms());
-        let is_again = |line: &&str| s.brain.inner.is_sent_again(gone, &Step::parse(line).unwrap(), &frame);
+        let is_again = |line: &&str| s.brain.inner.is_sent_again(gone, &[], &Step::parse(line).unwrap(), &frame);
         lines.iter().map(is_again).collect::<Vec<bool>>()
     };
     let sent = |scale: f64, name: Option<&str>| Gone::Click(Point::new(100.0 * scale, 50.0 * scale), name.map(str::to_string));
@@ -1030,6 +1037,52 @@ fn only_what_was_sent_is_sent_again() {
     assert_eq!(are_again(&[sent(1.0, Some("enviar"))], 1.0, &lines), [false, true, false, true, false]);
     // Nobody knew what that was called when it was clicked.
     assert_eq!(are_again(&[sent(1.0, None)], 1.0, &["click_when Cancelar", "click_when Enviar"]), [true, false]);
+    s.brain.shutdown();
+}
+
+/// What was written after the last thing that sends is still there, whether it was before the check or in it, and a Return is for that.
+/// Nothing else is, nor is it once that has gone.
+#[test]
+fn what_is_still_there_can_be_sent_with_the_same_key() {
+    let (s, _) = quiet(in_turns(&[]));
+    let frame = Frame::from_image(Bgra::filled(400, 200, 200, 200, 200), Rect::new(0.0, 0.0, 400.0, 200.0), now_ms());
+    let is_again = |gone: &[&str], went: &[&str], line: &str| {
+        let by = |line: &&str| Step::parse(line).map(|step| Gone::by(&step, step.pressed_at(), None).unwrap()).unwrap();
+        let [gone, went] = [gone, went].map(|lines| lines.iter().map(by).collect::<Vec<Gone>>());
+        s.brain.inner.is_sent_again(&gone, &went, &Step::parse(line).unwrap(), &frame)
+    };
+    let before: &[&str] = &["click 100 50", "drag 200 50 300 150", "type hola\\n"];
+    let and_then = |line: &'static str| [before, &[line]].concat();
+    for enter in ["key enter", "type \\n"] {
+        for text in ["type adiós", "type uno\\ndos"] {
+            assert!(!is_again(&and_then(text), &[], enter), "{enter}, {text}");
+            assert!(!is_again(before, &[text], enter), "{enter}, {text}");
+            assert!(is_again(before, &[text, enter], enter), "{enter}, {text}");
+        }
+        assert!(is_again(before, &["type adiós\\n"], enter), "{enter}");
+    }
+    for line in ["type hola", "type hola\\n", "drag 200 50 300 150", "click 100 50"] {
+        assert!(is_again(&and_then("type adiós"), &[], line), "{line}");
+    }
+    s.brain.shutdown();
+}
+
+/// In a field, it is one more letter. In a list, it is another message, also in the list of a page.
+#[test]
+fn one_more_letter_can_be_deleted() {
+    let (s, _) = quiet(in_turns(&[]));
+    let frame = Frame::from_image(Bgra::filled(400, 200, 200, 200, 200), Rect::new(0.0, 0.0, 400.0, 200.0), now_ms());
+    let of = |role: &&str| ElementRef { pid: 1, key: role.to_string(), role: role.to_string() };
+    for (roles, is_again) in [(&["Edit", "Document"][..], false), (&["ListItem", "Document"], true), (&[], true)] {
+        let lineage: Vec<ElementRef> = roles.iter().map(of).collect();
+        let focus = lineage.first().map(|first| Target::with(first.clone(), lineage.clone(), false, "Asunto".into()));
+        *s.desktop.focus.lock().unwrap() = focus.unwrap_or_default();
+        for key in ["key backspace", "key delete"] {
+            let step = Step::parse(key).unwrap();
+            let gone = [Gone::by(&step, None, None).unwrap()];
+            assert_eq!(s.brain.inner.is_sent_again(&gone, &[], &step, &frame), is_again, "{key}, {roles:?}");
+        }
+    }
     s.brain.shutdown();
 }
 

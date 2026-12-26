@@ -114,29 +114,32 @@ fn final_key(command: &Command) -> Option<&str> {
     }
 }
 
-/// This text went: with a line break of its own, or with the Return or the click that came after it, which can have sent it. It can have
-/// been written bit by bit.
-fn has_gone(text: &str, gone: &[Gone]) -> bool {
-    let is_it = |piece: &str| piece.trim() == text.trim();
-    let mut written: Vec<&str> = vec![];
-    for g in gone {
-        let sends = match g {
-            Gone::Keys(Command::Type(piece)) => {
-                written.push(piece);
-                piece.contains(is_newline)
+/// What was written and went, together what went at once: with a line break of its own, or with the Return or the click that came after it,
+/// which can have sent it. And what is still there, as nothing like that came after it.
+fn written<'a>(sent: impl Iterator<Item = &'a Gone>) -> (Vec<Vec<&'a str>>, Vec<&'a str>) {
+    let (mut gone, mut left) = (vec![], vec![]);
+    for g in sent {
+        // What stays, if it sends the rest.
+        let stays = match g {
+            Gone::Keys(Command::Type(text)) => {
+                left.push(text.as_str());
+                text.rsplit_once(is_newline).map(|(_, after)| after)
             }
-            Gone::Keys(key) => final_key(key) == Some("return"),
-            Gone::Click(..) | Gone::Hold(_) => true,
-            Gone::Drag(_) => false,
+            Gone::Keys(key) => (final_key(key) == Some("return")).then_some(""),
+            Gone::Click(..) | Gone::Hold(_) => Some(""),
+            Gone::Drag(_) => None,
         };
-        if sends {
-            if written.iter().any(|piece| is_it(piece)) || is_it(&written.concat()) {
-                return true;
-            }
-            written.clear();
+        if let Some(stays) = stays {
+            gone.push(std::mem::replace(&mut left, vec![stays]));
         }
     }
-    false
+    (gone, left)
+}
+
+/// It can have been written bit by bit.
+fn has_gone(text: &str, gone: &[Gone]) -> bool {
+    let is_it = |piece: &str| piece.trim() == text.trim();
+    written(gone.iter()).0.iter().any(|pieces| pieces.iter().any(|piece| is_it(piece)) || is_it(&pieces.concat()))
 }
 
 /// The user knows that the task is done, and it is still being checked.
@@ -467,8 +470,8 @@ impl Inner {
     /// This went already, and the screen answered, so it got there: once more, it would be done twice. The model is told not to, and
     /// it can still take it for not sent. What is clicked is the same if it is in the same place or, where the system says what
     /// things are called, if it is called the same. What is dragged is the same if it is taken from the same place, and what is
-    /// written, if it is the same text.
-    pub(super) fn is_sent_again(&self, gone: &[Gone], step: &Step, frame: &Frame) -> bool {
+    /// written, if it is the same text. `went` is what has been sent after that `done`, to put it right.
+    pub(super) fn is_sent_again(&self, gone: &[Gone], went: &[Gone], step: &Step, frame: &Frame) -> bool {
         match &step.command {
             Command::Click { kind: ClickKind::Right, .. } => false,
             Command::Click { x, y, .. } | Command::Drag { x, y, .. } | Command::Hold { x, y } => {
@@ -498,10 +501,14 @@ impl Inner {
                 !nameless.is_empty() && self.desktop.named(&name).iter().any(is_it)
             }
             Command::Type(text) if !text.trim().is_empty() => has_gone(text, gone),
-            command => {
-                let key = final_key(command);
-                key.is_some() && gone.iter().any(|g| matches!(g, Gone::Keys(sent) if final_key(sent) == key))
-            }
+            command => match final_key(command) {
+                // With something written that has not gone yet, it is for that, as it goes where that is. A click goes anywhere, and nobody
+                // knows whether it is to send it.
+                Some("return") if written(gone.iter().chain(went)).1.iter().any(|text| !text.trim().is_empty()) => false,
+                // One more letter, and not another message.
+                Some("delete") if self.desktop.focus().is_itself_a_field() => false,
+                key => key.is_some() && gone.iter().any(|g| matches!(g, Gone::Keys(sent) if final_key(sent) == key)),
+            },
         }
     }
 

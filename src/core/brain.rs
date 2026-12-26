@@ -2866,13 +2866,14 @@ have changed things since, so only the new image counts. Never repeat what was s
             // on their screen too, and what is put right gives way to them.
             let is_felt = behind::is_felt(&step.command);
             if !s.gone.is_empty() && self.hands.told().is_some() {
-                let gone = s.gone.clone();
+                let (gone, went) = (s.gone.clone(), s.went.clone());
                 drop(s);
-                let is_again = self.is_sent_again(&gone, &step, &frame);
+                let is_again = self.is_sent_again(&gone, &went, &step, &frame);
                 s = self.lock();
                 if is_again {
                     ending = Some(Ending::Missing);
-                    results.push(format!("{}: not run, it was sent already and the screen answered", step.name));
+                    let why = "not run, that or something just like it was sent already, and the screen answered";
+                    results.push(format!("{}: {why}", step.name));
                     break;
                 }
             }
