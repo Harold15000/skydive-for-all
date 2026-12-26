@@ -99,7 +99,8 @@ impl Panel {
 
     /// Changes one thing, and comes back when it is in place: it can take seconds. With what there is to say of it, if there is something.
     pub fn put(&self, what: &str, value: &Value) -> Result<Value, Wrong> {
-        let said = self.change(what, value)?;
+        // A key that OpenAI accepts is seen where it was missing: there is nothing to read of it.
+        let said = self.change(what, value)?.filter(|text| *text != "key_kept");
         Ok(json!({"message": said.map_or("", |text| ui().panel(text)), "settings": self.all()?}))
     }
 }

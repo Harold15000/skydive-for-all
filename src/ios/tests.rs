@@ -16,6 +16,7 @@ use super::door::{SkydiveHost, skydive_ask, skydive_free, skydive_start};
 use super::{TOO_SOON, words};
 use crate::app::NoVoice;
 use crate::core::rejection::Rejection;
+use crate::http::{Server, listen};
 use crate::locale::Locale;
 use crate::openai::fake::{Fake as OpenAi, reply_events};
 use crate::phone::fake::{Fake, HOME, Item, NOTES, Phone};
@@ -616,6 +617,34 @@ fn without_a_hand_it_says_so_and_finds_it_once_it_is_there() {
     });
 }
 
+/// With a button of the phone or with Siri. iOS starts the app for it, and nobody sees it.
+#[test]
+fn it_can_be_told_something_without_having_been_opened() {
+    alone("ios::tests::it_can_be_told_something_without_having_been_opened", || {
+        let app = App::closed("model = simulated\nmemory = no\n", notes);
+        app.phone().open(NOTES);
+        app.start();
+        let hand = ask(json!({"what": "hand"}));
+        assert_eq!((&hand["ready"], &hand["awake"]), (&json!(false), &json!(false)), "{hand}");
+        assert!(hand["why"].as_str().is_some_and(|why| !why.is_empty()), "{hand}");
+
+        app.fake.link(&app.folder);
+        let hand = ask(json!({"what": "hand"}));
+        assert_eq!((&hand["ready"], &hand["awake"], &hand["why"]), (&json!(true), &json!(true), &Value::Null));
+        assert_eq!(app.phone().kept_awake, [std::process::id()]);
+        app.task(PRESS_DONE);
+        app.shows("Done");
+        assert_eq!(app.fake.done(), ["tap Done"], "there is no app to take away from the front");
+
+        // The hand can have started again since then, and it does not know the app.
+        ask(json!({"what": "hand"}));
+        assert_eq!(app.phone().kept_awake, [std::process::id(); 2]);
+        app.phone().keeps_none = true;
+        assert_eq!(ask(json!({"what": "hand"}))["why"], SUSPENDED);
+        assert_eq!(ask(json!({"what": "task", "text": "Press it again"}))["wrong"], "awake");
+    });
+}
+
 const SUSPENDED: &str = "iOS does not let it go on when you leave the app. With Hands-free on, it can.";
 
 #[test]
@@ -747,6 +776,80 @@ fn what_is_said_with_a_finger_on_the_button_waits_until_it_is_up() {
         let changes = told.windows(2).filter(|both| both[0]["open"] != both[1]["open"]).count();
         let (first, last) = (&told[0], told.last().unwrap());
         assert_eq!((&first["open"], &last["open"], changes, &last["ends"]), (&json!(true), &json!(false), 1, &json!(1)), "{told:#?}");
+    });
+}
+
+/// On a computer what it has answered stays there while somebody talks over it. Whoever has pressed a button in another app has to see that they are heard.
+#[test]
+fn over_an_answer_it_says_that_it_listens() {
+    alone("ios::tests::over_an_answer_it_says_that_it_listens", || {
+        let words = "Press the button that says Done";
+        let openai = openai_that(vec!["answer It is ten", "click 340 82"], move |what, times| match (what, times) {
+            (Sound::Comes, 40) => vec![some(1, words)],
+            (Sound::Ends, _) => vec![closed(1), takes(300), all(1, words)],
+            _ => Vec::new(),
+        });
+        let app = App::that_hears(&openai);
+        ask(json!({"what": "task", "text": "What time is it?"}));
+        assert_eq!(app.shows("Answer"), "It is ten");
+
+        // A touch that does not come to be a phrase: the answer is there again.
+        app.mark();
+        ask(json!({"what": "talk", "is": "pressed"}));
+        let heard = app.until("that it listens", |told| told["face"] == "listening");
+        assert_eq!((&heard["title"], &heard["detail"], &heard["active"]), (&json!("Listening"), &json!("It is ten"), &json!(true)));
+        app.mark();
+        ask(json!({"what": "talk", "is": "cancelled"}));
+        assert_eq!(app.shows("Answer"), "It is ten");
+
+        app.mark();
+        ask(json!({"what": "talk", "is": "pressed"}));
+        app.until("the words", |told| told["title"] == "Listening" && told["detail"].as_str().is_some_and(|heard| heard.contains(words)));
+        app.mark();
+        ask(json!({"what": "talk", "is": "released"}));
+        app.shows("Done");
+        assert!(app.told().iter().all(|told| told["title"] != "Answer"), "{:#?}", app.told());
+        assert_eq!(app.fake.done().last().map(String::as_str), Some("tap Done"));
+    });
+}
+
+/// The words can come when the finger is up already, and there can be none. Until that is known it listens: what it had answered is not news.
+#[test]
+fn over_an_answer_it_listens_until_it_is_known_what_was_said() {
+    alone("ios::tests::over_an_answer_it_listens_until_it_is_known_what_was_said", || {
+        let words = "Press the button that says Done";
+        let openai = openai_that(vec!["answer It is ten", "click 340 82"], move |what, times| match (what, times) {
+            (Sound::Ends, 1) => vec![closed(1), takes(700), all(1, "")],
+            (Sound::Ends, _) => vec![closed(2), takes(700), all(2, words)],
+            _ => Vec::new(),
+        });
+        let app = App::that_hears(&openai);
+        ask(json!({"what": "task", "text": "What time is it?"}));
+        assert_eq!(app.shows("Answer"), "It is ten");
+        let answer = ask(json!({"what": "screen"}));
+
+        let talks = || {
+            app.mark();
+            ask(json!({"what": "talk", "is": "pressed"}));
+            app.until("that it listens", |told| told["face"] == "listening");
+            std::thread::sleep(Duration::from_millis(400));
+            app.mark();
+            ask(json!({"what": "talk", "is": "released"}));
+            Instant::now()
+        };
+        let let_go = talks();
+        app.shows("Answer");
+        assert!(let_go.elapsed() > Duration::from_millis(600), "{:#?}", app.told());
+        let told = app.told();
+        let (last, until_then) = told.split_last().unwrap();
+        assert!(until_then.iter().all(|told| told["face"] == "listening" && told["active"] == true && told["open"] == true), "{told:#?}");
+        // The same one: it has not come to an end again.
+        assert_eq!(last, &answer);
+
+        talks();
+        app.shows("Done");
+        assert!(app.told().iter().all(|told| told["title"] != "Answer"), "{:#?}", app.told());
+        assert_eq!(app.fake.done().last().map(String::as_str), Some("tap Done"));
     });
 }
 
@@ -934,6 +1037,30 @@ fn it_is_ready_to_hear_only_while_it_is_in_front() {
     });
 }
 
+/// A button of the phone also makes it listen in the app itself, and from there they go to where it has to act.
+#[test]
+fn who_leaves_it_while_they_talk_goes_on_talking() {
+    alone("ios::tests::who_leaves_it_while_they_talk_goes_on_talking", || {
+        let words = "Press the button that says Done";
+        let openai = openai(words, "click 340 82");
+        let app = App::that_hears(&openai);
+        ask(json!({"what": "talk", "is": "pressed"}));
+        app.until("the first word", |told| told["detail"].as_str().is_some_and(|heard| heard.contains("Press")));
+        app.phone().open(NOTES);
+        app.until("the last one", |told| told["detail"].as_str().is_some_and(|heard| heard.contains(words)));
+        ask(json!({"what": "talk", "is": "released"}));
+        app.shows("Done");
+        assert_eq!(app.fake.done().last().map(String::as_str), Some("tap Done"));
+
+        // Afterwards there is nobody at the other end. That of the model is always there.
+        let until = Instant::now() + LONG;
+        while openai.seen.open.load(Ordering::SeqCst) != 1 {
+            assert!(Instant::now() < until, "{:?} {:?}", openai.seen.open, openai.seen.paths);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+}
+
 /// Here there is none. In a phone, iOS does not give it.
 #[test]
 fn a_microphone_that_does_not_open_says_what_it_can_be() {
@@ -952,6 +1079,7 @@ fn a_microphone_that_does_not_open_says_what_it_can_be() {
             ask(asked);
             let said = said.replace("WHY", "a call may be using the microphone, or you have not let the app listen");
             app.until(&said, |told| told["detail"] == said.as_str() && told["hands_free"] == false);
+            assert!(app.told().iter().all(|told| told["face"] != "listening"), "{:#?}", app.told());
         }
     });
 }
@@ -1043,6 +1171,98 @@ fn only_the_ends_are_told_to_whoever_is_in_another_app() {
     for (was, is) in &others {
         assert!(!words::is_an_end(was, is), "{was} → {is}");
     }
+}
+
+// MARK: The agent of the person
+
+/// One of theirs, that wants this key.
+struct Agent {
+    address: String,
+    /// The paths that it has been asked for.
+    asked: Arc<Mutex<Vec<String>>>,
+    _server: Server,
+}
+
+impl Agent {
+    fn that_wants(key: &'static str) -> Agent {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let noted = asked.clone();
+        let server = Server::start(listen(0).unwrap(), move |mut request| {
+            let _ = request.text(1 << 20);
+            let is_theirs = request.headers("Authorization").next() == Some(&format!("Bearer {key}"));
+            let path = request.url().to_string();
+            let (status, answer) = match path.strip_prefix("/desk") {
+                Some(_) if !is_theirs => (401, json!({})),
+                Some("/context") => (200, json!({"files": [{"name": "people", "text": "Alma is the sister."}]})),
+                Some(_) => (200, json!({})),
+                None => (404, json!({})),
+            };
+            noted.lock().unwrap().push(path);
+            request.answer(status, &[], answer.to_string().as_bytes());
+        });
+        let server = server.unwrap();
+        Agent { address: format!("http://127.0.0.1:{}/desk", server.port()), asked, _server: server }
+    }
+
+    fn asked(&self, path: &str) -> usize {
+        self.asked.lock().unwrap().iter().filter(|one| one.ends_with(path)).count()
+    }
+}
+
+#[test]
+fn the_agent_of_the_person_is_connected_once_it_has_answered() {
+    alone("ios::tests::the_agent_of_the_person_is_connected_once_it_has_answered", || {
+        let app = App::open(notes);
+        // All the files that have to do with it, wherever they are.
+        let kept = || {
+            let folders = [app.folder.clone(), crate::phone::folder(&app.folder).unwrap()];
+            folders.map(|folder| [crate::config::FILE, "context-key.txt"].map(|name| std::fs::read_to_string(folder.join(name)).ok()))
+        };
+        let works = || {
+            app.task(PRESS_DONE);
+            app.until("an end", |told| told["what"] == "screen" && told["active"] == false && told["title"] == "Done");
+            // Whoever has just acted changes nothing.
+            std::thread::sleep(Duration::from_millis(1_500));
+        };
+        let connect = |address: &str, key: &str| ask(json!({"what": "agent", "address": address, "key": key}));
+        let is = |told: Value, address: &str, has_key: bool| assert_eq!((&told["address"], &told["has_key"]), (&json!(address), &json!(has_key)), "{told}");
+        let before = kept();
+        is(ask(json!({"what": "agent"})), "", false);
+
+        let agent = Agent::that_wants("the key");
+        let another = agent.address.replace("/desk", "/other");
+        let nobody = format!("http://127.0.0.1:{}", std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port());
+        for (address, key, code) in [
+            ("http://example.org", "the key", "address"),
+            ("127.0.0.1", "the key", "address"),
+            (&format!("{}#the key", agent.address), "", "address"),
+            (&format!("{}\nmemory = no", agent.address), "the key", "address"),
+            (&agent.address, "the\nkey", "address"),
+            (&nobody, "the key", "not_there"),
+            (&agent.address, "", "key"),
+            (&agent.address, "another", "key"),
+            (&another, "the key", "not_an_agent"),
+        ] {
+            let told = connect(address, key);
+            assert!(told["wrong"] == code && told["message"].as_str().is_some_and(|why| !why.is_empty()), "{address} {key}: {told}");
+            assert_eq!(kept(), before, "{address} {key}");
+        }
+        works();
+        assert_eq!(agent.asked("/desk/done"), 0);
+
+        is(connect(&format!(" {} ", agent.address), " the key\n"), &agent.address, true);
+        let asked = agent.asked("/desk/context");
+        works();
+        assert!(agent.asked("/desk/context") > asked, "each order asks it");
+        assert_eq!(app.logged("context_carried").len(), 1, "and has what it says");
+
+        // Nothing of it is left.
+        is(connect("", ""), "", false);
+        assert_eq!(kept(), before);
+        let asked = agent.asked("");
+        works();
+        assert_eq!(agent.asked(""), asked);
+    });
 }
 
 // MARK: The settings
@@ -1177,7 +1397,11 @@ fn quoted(code: &str) -> Vec<String> {
                     text.push(c);
                 } else if letters.next() == Some('(') {
                     let what: String = letters.by_ref().take_while(|c| *c != ')').collect();
-                    text += if what == ".applicationName" { "${applicationName}" } else { "%@" };
+                    // What is asked for in a shortcut goes by its name, and so does the app.
+                    text += &match what.strip_prefix("\\.$").or_else(|| what.strip_prefix('.')) {
+                        Some(name) => format!("${{{name}}}"),
+                        None => "%@".into(),
+                    };
                 }
             }
             all.push(text);
@@ -1210,5 +1434,12 @@ fn what_the_app_says_by_itself_is_in_both_languages() {
         let said = [texts(part), texts("Shared")].concat().into_iter().filter(is_read).collect();
         assert_eq!(in_order(said), in_order(catalogs.iter().flat_map(|name| kept(name)).collect()), "{part}");
     }
-    assert_eq!(kept("App/InfoPlist").count(), 1);
+    // What iOS says when it asks the person to let the app do something. In English it is also in the project, which is where it takes it from.
+    let project = std::fs::read_to_string(ios.join("App.xcodeproj/project.pbxproj")).unwrap();
+    let asks: Value = serde_json::from_str(&std::fs::read_to_string(ios.join("App/InfoPlist.xcstrings")).unwrap()).unwrap();
+    assert_eq!(kept("App/InfoPlist").count(), project.matches("UsageDescription = ").count());
+    for (what, why) in asks["strings"].as_object().unwrap() {
+        let line = format!("INFOPLIST_KEY_{what} = {};", why["localizations"]["en"]["stringUnit"]["value"]);
+        assert!(project.contains(&line), "{line}");
+    }
 }

@@ -2,6 +2,7 @@
 //! the hand, as they do from a computer. The app is only what the person sees and touches. It comes in through `door`, and what there is to show,
 //! to listen with or to keep goes out to its `Host`.
 
+mod agent;
 mod door;
 pub mod key;
 #[cfg(target_os = "ios")]
@@ -19,15 +20,19 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::app::Screen;
+use crate::companion::GateState;
+use crate::config::Config;
 use crate::core::log::Log;
 use crate::core::rejection::Rejection;
 use crate::core::talk::TalkGesture;
 use crate::entry::{Entry, Looks};
 use crate::locale::{self, ui};
+use crate::openai::file_audio::FileAudio;
 use crate::openai::voice::AudioSource;
 use crate::phone::link::{Address, Link};
 use crate::phone::session::{Around, Session, begin, windows};
 use crate::phone::{self, Leaves};
+use crate::run::Run;
 use panel::{Panel, STARTUP, Wrong};
 
 /// While the app is in front, the hand is looked for this often: until it is there, and to know that it still is.
@@ -95,6 +100,12 @@ struct Now {
     times: u64,
     /// They have a finger on the button to talk.
     is_held: bool,
+    /// The microphone is open.
+    hears: bool,
+    /// They have let go of it, and what they said is still to come.
+    is_let_go: bool,
+    /// They have left the app while they talked, with a button of the phone, and they go on.
+    talks_on: bool,
     /// There is something to do, or there is about to be.
     works: bool,
     /// What they said with the button is not a task yet.
@@ -157,6 +168,8 @@ struct Shown {
     key: &'static str,
     last: Mutex<Value>,
     state: Arc<State>,
+    /// What does the tasks, once there is one.
+    run: OnceLock<Arc<Run>>,
 }
 
 impl Shown {
@@ -165,8 +178,20 @@ impl Shown {
         let works = words::is_at_work(screen);
         let mut now = words::shown(screen, ui(), self.key);
         now["what"] = json!("screen");
+        let state = self.state.now();
+        let is_covered = !screen.active && !screen.hands_free;
+        let is_coming = state.is_let_go && is_covered && self.run.get().is_some_and(|run| run.bridge.is_holding_speech());
+        // While somebody talks, and until it is known what they have said, a computer still shows what it had asked, what it had answered or what it
+        // is doing. Here the whole screen listens, and whoever has pressed a button in another app has nothing else to know it by.
+        if state.is_held && state.hears || screen.said || is_coming {
+            (now["title"], now["face"], now["active"]) = (json!(ui().text("Listening", "Escuchando")), json!("listening"), json!(true));
+        }
+        // Whoever holds the button knows it. What there is to read then is what they say or, until they say something, what they answer to.
+        if screen.gate == GateState::Voice && !screen.hands_free && !now["detail"].as_str().is_some_and(|said| said.starts_with(['«', '“'])) {
+            now["detail"] = Value::Null;
+        }
         // For as long as it is not over there is something to see or to stop from outside of the app. With a finger on the button nobody is there.
-        now["open"] = json!(works || screen.told || screen.hands_free || screen.active && !self.state.now().is_held);
+        now["open"] = json!(works || screen.told || screen.hands_free || is_coming || screen.active && !state.is_held);
         let mut last = lock(&self.last);
         now["ends"] = json!(last["ends"].as_u64().unwrap_or_default() + u64::from(words::is_an_end(&last, &now)));
         if *last != now {
@@ -182,7 +207,15 @@ impl Shown {
     }
 }
 
+/// How the hand was, the last time that it was looked for.
+#[derive(Default)]
+struct Met {
+    told: Value,
+    is_kept_awake: bool,
+}
+
 struct Engine {
+    folder: PathBuf,
     session: Session,
     panel: Arc<Panel>,
     shown: Arc<Shown>,
@@ -191,6 +224,7 @@ struct Engine {
     host: Arc<dyn Host>,
     log: Log,
     state: Arc<State>,
+    met: Mutex<Met>,
     /// Local control, for the tests in a simulator: on a phone nobody else comes in.
     _entry: Mutex<Option<Entry>>,
 }
@@ -210,14 +244,22 @@ pub fn start(how: &Start, host: Arc<dyn Host>) -> Result<(), String> {
     let link = Link::new(Address::load(&how.link).unwrap_or_else(|_| Address::awaited(&how.link)));
     let phone = phone::put_to_work(link.clone(), &log);
     let (state, leaves) = (Arc::new(State::default()), phone.leaves());
-    let shown = Arc::new(Shown { host: host.clone(), key: config.talk_key.label(), last: Mutex::default(), state: state.clone() });
-    let (shows, heard) = (shown.clone(), host.clone());
+    let shown = Arc::new(Shown { host: host.clone(), key: config.talk_key.label(), last: Mutex::default(), state: state.clone(), run: OnceLock::new() });
+    let (shows, heard, hears) = (shown.clone(), host.clone(), state.clone());
+    let said = config.test_voice.as_ref().map(|said| how.folder.join(said));
+    let is_said = said.is_some();
     let around = Around {
         key: key::first(&how.key, &how.folder),
-        microphone: Some(Box::new(move || microphone(&heard))),
+        microphone: Some(Box::new(move || {
+            let source = said.clone().map_or_else(|| microphone(&heard), |said| Arc::new(FileAudio::new(said)));
+            Arc::new(Watched { source, state: hears.clone() })
+        })),
         render: Box::new(move |screen| shows.show(&screen)),
     };
-    let session = Session::start(&how.folder, &config, &log, &phone, around)?;
+    // The one of the tests goes in as the other.
+    let session = Session::start(&how.folder, &Config { test_voice: None, ..config.clone() }, &log, &phone, around)?;
+    session.shell.set_test_voice(is_said);
+    let _ = shown.run.set(session.run.clone());
 
     let (shell, lessons, memory) = (session.shell.clone(), session.lessons.clone(), session.memory.clone());
     let entry = if cfg!(any(target_abi = "sim", test)) {
@@ -227,12 +269,32 @@ pub fn start(how: &Start, host: Arc<dyn Host>) -> Result<(), String> {
         None
     };
     let panel = Panel::new((0, String::new()), shell, lessons, memory, log.clone(), STARTUP);
-    let engine = Arc::new(Engine { session, panel, shown, link, leaves, host, log, state, _entry: Mutex::new(entry) });
+    let (folder, met) = (how.folder.clone(), Mutex::default());
+    let engine = Arc::new(Engine { folder, session, panel, shown, link, leaves, host, log, state, met, _entry: Mutex::new(entry) });
     let (looks, goes) = (engine.clone(), engine.clone());
     std::thread::Builder::new().name("hand".into()).spawn(move || looks.look_for_the_hand()).map_err(|e| e.to_string())?;
     std::thread::Builder::new().name("front".into()).spawn(move || goes.leave_the_front()).map_err(|e| e.to_string())?;
     let _ = ENGINE.set(engine);
     Ok(())
+}
+
+/// A microphone of which it is known whether it is open.
+struct Watched {
+    source: Arc<dyn AudioSource>,
+    state: Arc<State>,
+}
+
+impl AudioSource for Watched {
+    fn start(&self, sink: Box<dyn Fn(Option<Vec<u8>>) + Send + Sync>) -> Result<(), String> {
+        self.source.start(sink)?;
+        self.state.change(|now| now.hears = true);
+        Ok(())
+    }
+
+    fn stop(&self) {
+        self.source.stop();
+        self.state.change(|now| now.hears = false);
+    }
 }
 
 #[cfg(target_os = "ios")]
@@ -243,7 +305,7 @@ fn microphone(host: &Arc<dyn Host>) -> Arc<dyn AudioSource> {
 /// The tests run on a computer: there, one that does not open.
 #[cfg(not(target_os = "ios"))]
 fn microphone(_: &Arc<dyn Host>) -> Arc<dyn AudioSource> {
-    Arc::new(crate::openai::file_audio::FileAudio::new(PathBuf::new()))
+    Arc::new(FileAudio::new(PathBuf::new()))
 }
 
 /// What the app asks for: `{"what": …}`, with what goes with it. To change a setting can take seconds, and the rest waits for nothing.
@@ -283,8 +345,12 @@ impl Engine {
                 if gesture == TalkGesture::Pressed {
                     self.can_go_on()?;
                 }
-                self.state.change(|now| now.is_held = gesture == TalkGesture::Pressed);
+                self.state.change(|now| (now.is_held, now.is_let_go) = (gesture == TalkGesture::Pressed, gesture == TalkGesture::Released));
                 shell.talk(gesture);
+                if gesture != TalkGesture::Pressed && self.state.now().talks_on {
+                    self.state.change(|now| now.talks_on = false);
+                    shell.set_at_hand(false);
+                }
                 done()
             }
             // The settings change it too, but not while it works or just after: on a computer the model sees their window, and here it never does.
@@ -317,10 +383,23 @@ impl Engine {
                 shell.resume();
                 done()
             }
+            // From outside of the app, which iOS may have just started for this. It can take seconds.
+            "hand" => Ok(self.meet_the_hand(true)),
             "screen" => Ok(self.shown.last()),
             "settings" => self.panel.all(),
             "learned" => Ok(self.panel.known()),
             "change" => self.panel.put(asked["name"].as_str().unwrap_or_default(), &asked["value"]),
+            // The one that the person has of their own, and, with an address, the one that there will be. It can take seconds.
+            "agent" => {
+                if let Some(address) = asked["address"].as_str() {
+                    // As with the settings: the model sees the app like any other, and nothing that it reads gets it to change this.
+                    if shell.summary().busy || shell.has_just_acted() {
+                        return Err(Wrong { status: 409, code: "busy", message: ui().panel("busy").into() });
+                    }
+                    agent::connect(&self.folder, address, asked["key"].as_str().unwrap_or_default())?;
+                }
+                Ok(agent::now(&self.folder))
+            }
             _ => Err(odd()),
         }
     }
@@ -341,8 +420,12 @@ impl Engine {
         if is && !now.is_brought_back() {
             self.session.shell.takeover(if now.is_said { Rejection::TakeoverEscape } else { Rejection::TakeoverClick });
         }
-        self.state.change(|now| (now.is_open, now.times) = (is, now.times + u64::from(is)));
-        self.session.shell.set_at_hand(is);
+        let talks_on = !is && now.is_held;
+        self.state.change(|now| (now.is_open, now.times, now.talks_on) = (is, now.times + u64::from(is), talks_on));
+        // The voice leaves with them, but not from under what they are saying.
+        if !talks_on {
+            self.session.shell.set_at_hand(is);
+        }
     }
 
     /// Takes the app away from the front whenever there is something to do. Each new word makes the phone forget what it has not begun yet, and
@@ -359,39 +442,47 @@ impl Engine {
 
     /// Says how the hand is, for as long as the person has the app in front: from another one they see it in what the tasks say.
     fn look_for_the_hand(&self) {
-        let mut told = Value::Null;
-        let (mut times, mut is_kept_awake) = (0, false);
+        let mut times = 0;
         loop {
             let opened = self.state.wait_until(|now| now.is_open).times;
-            let hello = phone::greet(&self.link);
-            if let Ok(hello) = &hello {
-                let is_new = times != opened || told["ready"] != true;
-                if is_new {
-                    phone::note(hello, &self.log);
-                }
-                if is_new || !is_kept_awake {
-                    // Without it, iOS would suspend the app as soon as it leaves the front, with the task half way. It can be only now that it is not
-                    // given.
-                    let was = std::mem::replace(&mut is_kept_awake, self.link.keep_awake(std::process::id()).is_ok());
-                    if is_new || is_kept_awake != was {
-                        self.log.write("phone_awake", json!({"is": is_kept_awake}));
-                    }
-                }
+            let hand = self.meet_the_hand(times != opened);
+            if hand["ready"] == true {
                 times = opened;
             }
-            let is_suspended = hello.is_ok() && !is_kept_awake;
-            self.state.change(|now| now.is_suspended = is_suspended);
-            let why = match &hello {
-                Err(trouble) => Some(words::of_the_hand(trouble, ui())),
-                Ok(_) => is_suspended.then(|| words::suspended(ui()).to_string()),
-            };
-            let now = json!({"what": "hand", "ready": hello.is_ok(), "awake": is_kept_awake, "why": why});
-            if now != told {
-                self.host.told(&now);
-                told = now;
-            }
-            let most = if hello.is_ok() && is_kept_awake { STILL_THERE } else { LOOKS_FOR_IT };
+            let most = if hand["ready"] == true && hand["awake"] == true { STILL_THERE } else { LOOKS_FOR_IT };
             self.state.wait_while(most, |now| now.is_open && now.times == opened);
         }
+    }
+
+    /// How the hand is now. `anew`: it can be another one, that does not know this app.
+    fn meet_the_hand(&self, anew: bool) -> Value {
+        let mut met = lock(&self.met);
+        let hello = phone::greet(&self.link);
+        if let Ok(hello) = &hello {
+            let is_new = anew || met.told["ready"] != true;
+            if is_new {
+                phone::note(hello, &self.log);
+            }
+            if is_new || !met.is_kept_awake {
+                // Without it, iOS would suspend the app as soon as it leaves the front, with the task half way. It can be only now that it is not
+                // given.
+                let was = std::mem::replace(&mut met.is_kept_awake, self.link.keep_awake(std::process::id()).is_ok());
+                if is_new || met.is_kept_awake != was {
+                    self.log.write("phone_awake", json!({"is": met.is_kept_awake}));
+                }
+            }
+        }
+        let is_suspended = hello.is_ok() && !met.is_kept_awake;
+        self.state.change(|now| now.is_suspended = is_suspended);
+        let why = match &hello {
+            Err(trouble) => Some(words::of_the_hand(trouble, ui())),
+            Ok(_) => is_suspended.then(|| words::suspended(ui()).to_string()),
+        };
+        let now = json!({"what": "hand", "ready": hello.is_ok(), "awake": met.is_kept_awake, "why": why});
+        if now != met.told {
+            self.host.told(&now);
+            met.told = now.clone();
+        }
+        now
     }
 }

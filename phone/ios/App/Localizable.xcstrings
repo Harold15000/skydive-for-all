@@ -1,6 +1,16 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "A program of yours: it can give it texts about you, search your things and take the long jobs. It is told what you ask for and what was done." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un programa tuyo: puede darle textos sobre ti, buscar en tus cosas y encargarse de los trabajos largos. Se le cuenta lo que pides y lo que se ha hecho."
+          }
+        }
+      }
+    },
     "About your apps" : {
       "localizations" : {
         "es" : {
@@ -41,12 +51,62 @@
         }
       }
     },
+    "Address" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dirección"
+          }
+        }
+      }
+    },
     "Advice it gave itself" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Consejos que se ha dado"
+          }
+        }
+      }
+    },
+    "Ask" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pedir"
+          }
+        }
+      }
+    },
+    "Ask Skydive for ${task}" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pedir a Skydive ${task}"
+          }
+        }
+      }
+    },
+    "Ask Skydive for something" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pedir algo a Skydive"
+          }
+        }
+      }
+    },
+    "Asks you what you want, and does it in the app that you are in." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Te pregunta qué quieres, y lo hace en la app en la que estás."
           }
         }
       }
@@ -77,6 +137,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cancelar"
+          }
+        }
+      }
+    },
+    "Connect" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conectar"
+          }
+        }
+      }
+    },
+    "Connect your agent" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conectar tu agente"
+          }
+        }
+      }
+    },
+    "Connected" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conectado"
+          }
+        }
+      }
+    },
+    "Disconnect" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desconectar"
           }
         }
       }
@@ -131,12 +231,12 @@
         }
       }
     },
-    "Hold and talk" : {
+    "Hold the drop and talk." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mantén y habla"
+            "value" : "Mantén pulsada la gota y habla."
           }
         }
       }
@@ -157,6 +257,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cómo funciona y lo que nunca hace"
+          }
+        }
+      }
+    },
+    "How to make one" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cómo hacer uno"
+          }
+        }
+      }
+    },
+    "If you connect an agent of yours, it is told what you ask for and what was done, with what was typed." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si conectas un agente tuyo, se le cuenta lo que pides y lo que se ha hecho, con lo que se escribió."
           }
         }
       }
@@ -201,12 +321,42 @@
         }
       }
     },
-    "It only hears you while you hold the button, except in hands-free." : {
+    "It needs you to let it listen." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Solo oye mientras mantienes el botón, salvo en manos libres."
+            "value" : "Necesita que le dejes escuchar."
+          }
+        }
+      }
+    },
+    "It needs your OpenAI API key." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Necesita tu clave de OpenAI."
+          }
+        }
+      }
+    },
+    "It neither keeps new recipes nor uses any. The advice it gave itself still counts." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ni guarda recetas nuevas ni usa ninguna. Los consejos que se ha dado siguen valiendo."
+          }
+        }
+      }
+    },
+    "It only hears you while you hold the drop, in hands-free, or when you ask it to with a shortcut." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo oye mientras mantienes la gota, en manos libres o cuando se lo pides con un atajo."
           }
         }
       }
@@ -217,6 +367,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Guardada"
+          }
+        }
+      }
+    },
+    "Key" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clave"
+          }
+        }
+      }
+    },
+    "Key, if it has one" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clave, si tiene"
           }
         }
       }
@@ -251,6 +421,16 @@
         }
       }
     },
+    "Let go when you finish" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suelta cuando termines"
+          }
+        }
+      }
+    },
     "Let it listen" : {
       "localizations" : {
         "es" : {
@@ -267,6 +447,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Dejar que muestre lo que hace"
+          }
+        }
+      }
+    },
+    "Let it use the camera" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dejar que use la cámara"
           }
         }
       }
@@ -291,12 +481,32 @@
         }
       }
     },
+    "Listens until you stop talking, and does it in the app that you are in." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escucha hasta que dejas de hablar, y lo hace en la app en la que estás."
+          }
+        }
+      }
+    },
     "Memory" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Memoria"
+          }
+        }
+      }
+    },
+    "Missing" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Falta"
           }
         }
       }
@@ -331,6 +541,16 @@
         }
       }
     },
+    "No words heard. Try again." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se oyeron palabras. Prueba otra vez."
+          }
+        }
+      }
+    },
     "One moment…" : {
       "localizations" : {
         "es" : {
@@ -351,32 +571,12 @@
         }
       }
     },
-    "OpenAI" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "OpenAI"
-          }
-        }
-      }
-    },
     "OpenAI API key" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Clave de OpenAI"
-          }
-        }
-      }
-    },
-    "Opens the app and listens, hands-free, until you turn it off." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abre la app y escucha, en manos libres, hasta que lo apagues."
           }
         }
       }
@@ -401,12 +601,32 @@
         }
       }
     },
+    "Ready" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Listo"
+          }
+        }
+      }
+    },
     "Save" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Guardar"
+          }
+        }
+      }
+    },
+    "Scan its QR code" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escanear su código QR"
           }
         }
       }
@@ -431,12 +651,12 @@
         }
       }
     },
-    "Spent since the beginning" : {
+    "Spent on OpenAI" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Gastado desde el principio"
+            "value" : "Gastado en OpenAI"
           }
         }
       }
@@ -501,12 +721,42 @@
         }
       }
     },
+    "Talk: it does it when you stop." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Habla: lo hace cuando te calles."
+          }
+        }
+      }
+    },
+    "Task" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tarea"
+          }
+        }
+      }
+    },
     "Test model" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Modelo de pruebas"
+          }
+        }
+      }
+    },
+    "The QR code of your agent" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El código QR de tu agente"
           }
         }
       }
@@ -521,12 +771,12 @@
         }
       }
     },
-    "Turned off, it neither keeps new recipes nor uses any. The advice it gave itself still counts." : {
+    "To listen from outside of the app, it needs you to let it show what it does." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Apagado, ni guarda recetas nuevas ni usa ninguna. Los consejos que se ha dado siguen valiendo."
+            "value" : "Para escuchar desde fuera de la app, necesita que le dejes mostrar lo que hace."
           }
         }
       }
@@ -581,6 +831,16 @@
         }
       }
     },
+    "What do you want?" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Qué quieres?"
+          }
+        }
+      }
+    },
     "What is on the screen, except what is said below, goes to OpenAI with your key, and nowhere else." : {
       "localizations" : {
         "es" : {
@@ -607,16 +867,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Lo que nunca hace"
-          }
-        }
-      }
-    },
-    "What it spends on OpenAI" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lo que gasta en OpenAI"
           }
         }
       }
@@ -661,6 +911,16 @@
         }
       }
     },
+    "Without opening this app, it listens with the Action button, with two taps on the back of the iPhone or with Siri. In the settings of the iPhone, give them the shortcut “Talk to Skydive”." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin abrir esta app, escucha con el botón de acción, con dos toques en la parte de atrás del iPhone o con Siri. En los ajustes del iPhone, dales el atajo «Hablar con Skydive»."
+          }
+        }
+      }
+    },
     "Write or read a password." : {
       "localizations" : {
         "es" : {
@@ -677,6 +937,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "La consigues en [platform.openai.com](https://platform.openai.com/api-keys), en «API keys». Se guarda en el llavero de este iPhone, y no vuelve a salir."
+          }
+        }
+      }
+    },
+    "Your agent" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tu agente"
+          }
+        }
+      }
+    },
+    "iOS does not let it listen from outside of the app. Here it can: talk." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS no deja que escuche desde fuera de la app. Aquí sí: habla."
           }
         }
       }

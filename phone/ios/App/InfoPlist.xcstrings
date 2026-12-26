@@ -1,19 +1,53 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "NSCameraUsageDescription" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To read the QR code of your agent, and nothing else."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para leer el código QR de tu agente, y nada más."
+          }
+        }
+      }
+    },
+    "NSLocalNetworkUsageDescription" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To reach your agent, if you connect one that is in your network."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para llegar a tu agente, si conectas uno que está en tu red."
+          }
+        }
+      }
+    },
     "NSMicrophoneUsageDescription" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "To hear what you ask it, only while you hold the button or with hands-free on. It goes to OpenAI, with your key."
+            "value" : "To hear what you ask it, only while you hold the drop, with hands-free on or when you ask it to with a shortcut. It goes to OpenAI, with your key."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Para oír lo que le pides, solo mientras mantienes el botón o con manos libres. Va a OpenAI, con tu clave."
+            "value" : "Para oír lo que le pides, solo mientras mantienes la gota, con manos libres o cuando se lo pides con un atajo. Va a OpenAI, con tu clave."
           }
         }
       }

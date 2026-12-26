@@ -1,6 +1,16 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Ask ${applicationName} for something" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pídele algo a ${applicationName}"
+          }
+        }
+      }
+    },
     "Stop ${applicationName}" : {
       "localizations" : {
         "es" : {
@@ -17,6 +27,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Habla con ${applicationName}"
+          }
+        }
+      }
+    },
+    "Tell ${applicationName} to do something" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dile a ${applicationName} que haga algo"
           }
         }
       }
