@@ -30,7 +30,8 @@
   never touches your key, your spending limit or an address. Your programs can read where the marks that they drew are now, with
   `GET /marks`.
 - **After “done”, the computer is yours.** What it does to put something right stops as soon as you move the mouse or type, and it
-  never sends or clicks again what has already got there. Taking the mouse while it draws stops the task.
+  does not send, click or drag again what it had already sent: if it may be missing, it tells you. Taking the mouse while it draws
+  stops the task.
 - It waits until a page has finished loading, knows what day and time it is, and looks again before clicking when the answer took
   long, when the target changed or when a list moved.
 - `screens = all, -ID` leaves a screen out also with a long dash or with the name that you know it by, and a list that the app does
