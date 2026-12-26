@@ -15,6 +15,7 @@ pub mod rows;
 mod sheet;
 #[cfg(test)]
 mod turns;
+mod window;
 
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -795,7 +796,7 @@ impl Held {
             return false;
         }
         // It is all there, also if it has gone somewhere else already.
-        let is_the_same = |p: &Print| p.near(&look.image, &self.worn.coats, (0, 0), (0, 0)).is_some_and(|place| place.like >= SAME);
+        let is_the_same = |p: &Print| p.near(&look.image, None, &self.worn.coats, (0, 0), (0, 0)).is_some_and(|place| place.like >= SAME);
         if is_coming && self.print.as_ref().is_some_and(is_the_same) {
             return false;
         }
@@ -1101,9 +1102,9 @@ fn find(print: &Print, seen: (&Bgra, &Coats), last: By, guess: By, ways: Ways, u
     if let Some(place) = best(&places).filter(is_same) {
         return Some(place);
     }
-    places.extend(print.near(image, coats, last, guess).filter(|p| p.like >= sure));
+    places.extend(print.near(image, before, coats, last, guess).filter(|p| p.like >= sure));
     if places.is_empty() && std::mem::replace(can_search, false) {
-        places.extend(print.anywhere(image, coats, last, guess).filter(|p| p.like >= sure));
+        places.extend(print.anywhere(image, before, coats, last, guess).filter(|p| p.like >= sure));
     }
     best(&places).map(of_its_row)
 }

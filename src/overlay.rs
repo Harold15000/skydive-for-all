@@ -97,6 +97,12 @@ impl Fonts {
     fn font(&self, bold: bool) -> &FontVec {
         if bold { &self.bold } else { &self.regular }
     }
+
+    /// Words like those of any page, for the tests. `at`: the left of the line that they stand on.
+    #[cfg(test)]
+    pub fn say(&self, canvas: &mut Canvas<&mut [u8]>, em: f64, at: Point, text: &str, color: [u8; 3]) {
+        canvas.text(self.font(false), false, &self.glyphs, em, at, text, color, 1.0);
+    }
 }
 
 #[cfg(test)]

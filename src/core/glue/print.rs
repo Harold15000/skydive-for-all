@@ -3,6 +3,7 @@
 //! part of it is covered or the whole is darker, and to look at them somewhere costs less than a microsecond: the screen can be
 //! searched between one image and the next.
 
+use super::window::Window;
 use crate::core::geometry::{Point, Rect};
 use crate::core::screen::Bgra;
 
@@ -25,7 +26,7 @@ pub const LEAST_STEP: i32 = 14;
 const CORE_EDGES: usize = 96;
 const RING_EDGES: usize = 80;
 /// With fewer, nobody can tell where it is, and with fewer than a few inside, there is nothing there.
-const FEWEST_EDGES: usize = 20;
+pub const FEWEST_EDGES: usize = 20;
 const A_FEW: usize = 8;
 /// Pixels that are looked at for the edges of an area, about.
 const SAMPLES: f64 = 60_000.0;
@@ -48,7 +49,7 @@ const FURTHER_EDGES: usize = 480;
 /// The same with the ones that are faint, if there is little that is clear.
 const LOST_FAINT: f64 = 0.3;
 /// A row that is under the pointer gets another ground, less different than this.
-const CLEAR: i32 = 40;
+pub const CLEAR: i32 = 40;
 /// If more than this was not there a moment before, it was the page that was going.
 const STAYED: f64 = 0.5;
 /// What is at its height, to both sides, says which row of a list it is, also far away. If this part of what is not there any more is at
@@ -193,6 +194,11 @@ impl Edge {
     /// Where it is.
     pub fn point(&self) -> Point {
         Point::new(f64::from(self.x), f64::from(self.y))
+    }
+
+    /// One of its pixels is at least this much brighter than the other one.
+    pub fn is_clear(&self, least: i32) -> bool {
+        self.step.abs() >= least
     }
 
     /// Its two pixels.
@@ -544,7 +550,7 @@ impl Print {
         let small = edges(&Small::of(image), &area, CORE_EDGES, 1, small);
         let far = core.inset(-WIDE * scale).intersection(&whole).unwrap_or(whole);
         let wide = edges(image, &far, WIDE_EDGES, reach, |e| !is_alone && !is_in(&around, e) && counts(e));
-        let is_clear = |e: &Edge| e.step.abs() >= CLEAR && !is_alone && !is_in(&around, e);
+        let is_clear = |e: &Edge| e.is_clear(CLEAR) && !is_alone && !is_in(&around, e);
         let further = edges(image, &far, FURTHER_EDGES, reach, |e| is_clear(e) && counts(e));
         let row = edges(image, &Rect { x: 0.0, w: whole.w, ..core }, ROW_EDGES, reach, |e| !is_in(&core, e) && counts(e));
         Some(Print { own: mixed(own), small: mixed(small), wide, steady: further.clone(), further, row, is_out: false, core, scale })
@@ -635,17 +641,18 @@ impl Print {
         out
     }
 
-    /// Where it has gone.
-    pub fn near(&self, image: &Bgra, coats: &Coats, last: By, guess: By) -> Option<Place> {
+    /// Where it has gone. `before`: the image before that one, where it was at `last`.
+    pub fn near(&self, image: &Bgra, before: Option<&Bgra>, coats: &Coats, last: By, guess: By) -> Option<Place> {
         let places = self.shades(coats, last).into_iter().flat_map(|shade| {
             let own: Vec<Edge> = self.own.iter().map(|e| e.through(shade)).collect();
             around(&own, &self.core, image, last, guess, 8).places
         });
-        self.choice(places, image, coats, last, guess)
+        self.choice(places, (image, coats), before, last, guess)
     }
 
     /// Where it is, among some places where it seems to be if it was all seen as well.
-    fn choice(&self, places: impl Iterator<Item = Place>, image: &Bgra, coats: &Coats, last: By, guess: By) -> Option<Place> {
+    fn choice(&self, places: impl Iterator<Item = Place>, seen: (&Bgra, &Coats), before: Option<&Bgra>, last: By, guess: By) -> Option<Place> {
+        let (image, coats) = seen;
         let mut best = Best::new(8, 3);
         if coats.is_empty() {
             places.for_each(|place| best.add(place));
@@ -657,6 +664,9 @@ impl Print {
         let first = best.choice(guess)?;
         if self.is_likely(image, coats, &first, last, guess) {
             return Some(first);
+        }
+        if let Some(place) = before.and_then(|before| self.with_its_window(&best.places, seen, before, last)) {
+            return Some(place);
         }
         // There can be another one like it that is closer than it.
         best.places.retain(|p| self.is_likely(image, coats, p, last, guess));
@@ -676,6 +686,24 @@ impl Print {
             if coats.is_empty() { agrees(&self.wide) } else { coats.iter().any(|seen| agrees(&through(&self.wide, place.by, seen))) };
         let around = if is_far { &self.further } else { &self.steady };
         all_agrees && self.is_with_it(around, image, coats, place.by, &[last, (0, 0)])
+    }
+
+    /// Where it has gone with its window, from where it was at `last` in the image `before`: some of what was around it is under it now. Only if
+    /// it is clearly that place, and no other one where there is one like it.
+    fn with_its_window(&self, places: &[Place], seen: (&Bgra, &Coats), before: &Bgra, last: By) -> Option<Place> {
+        let (image, coats) = seen;
+        let was_there = self.core_at(before, &[], last).is_some_and(|like| like >= SURE);
+        let mut alike = places.iter().filter(|p| was_there && p.like >= SURE).peekable();
+        alike.peek()?;
+        let core = Rect { x: self.core.x + f64::from(last.0), y: self.core.y + f64::from(last.1), ..self.core };
+        let window = Window::of(before, image, coats, core, self.scale);
+        let went = |p: &Place| window.went((p.by.0 - last.0, p.by.1 - last.1));
+        let (place, sure) = alike.map(|p| (p, went(p))).find(|(_, went)| went.is_sure())?;
+        let own: Vec<Edge> = self.own.iter().filter(|e| e.is_core).copied().collect();
+        let along = around(&own, &self.core, image, place.by, place.by, MANY).places;
+        let is_other = |p: &&Place| p.like >= SURE && (p.by.0 - place.by.0).abs().max((p.by.1 - place.by.1).abs()) > 3;
+        let may_be_other = along.iter().chain(places).filter(is_other).any(|p| sure.may_be(&went(p)));
+        (!may_be_other).then_some(*place)
     }
 
     /// What was around it is there too, or it has gone, or stayed, in one of the `other` places.
@@ -796,10 +824,10 @@ impl Print {
     }
 
     /// Where it is in the whole image: slower.
-    pub fn anywhere(&self, image: &Bgra, coats: &Coats, last: By, guess: By) -> Option<Place> {
+    pub fn anywhere(&self, image: &Bgra, before: Option<&Bgra>, coats: &Coats, last: By, guess: By) -> Option<Place> {
         let small = Small::of(image);
         let places = self.shades(coats, last).into_iter().flat_map(|shade| self.all_over(image, &small, shade, 8).places);
-        self.choice(places, image, coats, last, guess)
+        self.choice(places, (image, coats), before, last, guess)
     }
 
     /// The best places of the whole image, no more than `most`, if this much of it is seen everywhere. `small`: that image.
@@ -823,18 +851,18 @@ impl Print {
     }
 }
 
-fn is_in_view(e: &Edge, image: &Bgra, by: By) -> bool {
+pub fn is_in_view(e: &Edge, image: &Bgra, by: By) -> bool {
     let (w, h) = Light::size(image);
     (0..w).contains(&(e.x + by.0)) && (0..h).contains(&(e.y + by.1))
 }
 
 /// A pixel more or less is the same place: rows can have any height.
-fn is_near(e: &Edge, image: &Bgra, by: By) -> bool {
+pub fn is_near(e: &Edge, image: &Bgra, by: By) -> bool {
     (-1..=1).any(|up| e.is_at(image, (by.0, by.1 + up)))
 }
 
 /// The app itself covers nothing of it there: of what it does, nothing is known.
-fn is_clean(e: &Edge, coats: &Coats, by: By) -> bool {
+pub fn is_clean(e: &Edge, coats: &Coats, by: By) -> bool {
     coats.iter().all(|seen| e.back((-by.0, -by.1)).shade(1, seen) == Some(1.0))
 }
 
@@ -1059,7 +1087,7 @@ pub(crate) mod tests {
         assert!(like(&print, &before, (0, 0)) > 0.99);
         for from in [1, 7, 40, 133, 290] {
             let after = page(1280, 720, from, 1);
-            let place = print.near(&after, BARE, (0, 0), (0, 0)).unwrap();
+            let place = print.near(&after, None, BARE, (0, 0), (0, 0)).unwrap();
             assert_eq!(place.by, (0, -from));
             assert!(place.like > 0.95, "{place:?}");
         }
@@ -1071,8 +1099,8 @@ pub(crate) mod tests {
         // Another page, and an empty one.
         for other in [page(1280, 720, 0, 2), Bgra::filled(1280, 720, 250, 250, 250)] {
             let like = |place: Option<Place>| place.map_or(0.0, |p| p.like);
-            assert!(like(print.near(&other, BARE, (0, 0), (0, 0))) < ENOUGH, "{:?}", print.near(&other, BARE, (0, 0), (0, 0)));
-            assert!(like(print.anywhere(&other, BARE, (0, 0), (0, 0))) < SURE, "{:?}", print.anywhere(&other, BARE, (0, 0), (0, 0)));
+            assert!(like(print.near(&other, None, BARE, (0, 0), (0, 0))) < ENOUGH, "{:?}", print.near(&other, None, BARE, (0, 0), (0, 0)));
+            assert!(like(print.anywhere(&other, None, BARE, (0, 0), (0, 0))) < SURE, "{:?}", print.anywhere(&other, None, BARE, (0, 0), (0, 0)));
         }
     }
 
@@ -1087,11 +1115,11 @@ pub(crate) mod tests {
         };
         let print = print(&desk(100.0, 80.0), Rect::new(300.0, 200.0, 80.0, 24.0));
         for (x, y) in [(117.0, 91.0), (100.0, 300.0), (640.0, 80.0)] {
-            let place = print.near(&desk(x, y), BARE, (0, 0), (0, 0)).unwrap();
+            let place = print.near(&desk(x, y), None, BARE, (0, 0), (0, 0)).unwrap();
             assert_eq!((place.by, place.like > 0.95), ((x as i32 - 100, y as i32 - 80), true), "{x} {y}");
         }
         for (x, y) in [(803.0, 377.0), (0.0, 399.0), (555.0, 222.0)] {
-            let place = print.anywhere(&desk(x, y), BARE, (0, 0), (0, 0)).unwrap();
+            let place = print.anywhere(&desk(x, y), None, BARE, (0, 0), (0, 0)).unwrap();
             assert_eq!((place.by, place.like > 0.95), ((x as i32 - 100, y as i32 - 80), true), "{x} {y}");
         }
     }
@@ -1106,7 +1134,7 @@ pub(crate) mod tests {
             after.fill_rect(r, 40, 40, 230);
         }
         after.fill_rect(Rect::new(440.0, 250.0, 20.0, 28.0), 0, 0, 0);
-        let place = print.near(&after, BARE, (0, 0), (0, 0)).unwrap();
+        let place = print.near(&after, None, BARE, (0, 0), (0, 0)).unwrap();
         assert_eq!(place.by, (0, -55));
         assert!(place.like > SURE && place.like < 0.9, "{place:?}");
         // If it is known what the app covers, the rest is as it was.
@@ -1114,7 +1142,7 @@ pub(crate) mod tests {
             (393..523).contains(&x) && (238..248).contains(&y) || [393, 513, 438].iter().any(|l| (*l..l + 24).contains(&x) && (235..285).contains(&y))
         };
         let coats: &Coats = &[Box::new(move |x, y| (!is_covered(x, y)).then_some(1.0))];
-        let place = print.near(&after, coats, (0, 0), (0, 0)).unwrap();
+        let place = print.near(&after, None, coats, (0, 0), (0, 0)).unwrap();
         assert!(place.by == (0, -55) && place.like > 0.97, "{place:?}");
         // Behind a shade.
         let mut dark = page(1280, 720, 90, 1);
@@ -1123,7 +1151,7 @@ pub(crate) mod tests {
         // And if the shade is of the app, it is as if it was not there.
         let shade = |seen: f64| -> Box<dyn Fn(i32, i32) -> Option<f64>> { Box::new(move |_, _| Some(seen)) };
         for coats in [vec![shade(0.4)], vec![shade(1.0), shade(0.4), shade(0.7)]] {
-            let place = print.near(&dark, &coats, (0, 0), (0, 0)).unwrap();
+            let place = print.near(&dark, None, &coats, (0, 0), (0, 0)).unwrap();
             assert!(place.by == (0, -90) && place.like > 0.95, "{place:?}");
             assert!(print.core_at(&dark, &coats, (0, -90)) > Some(0.95), "{:?}", print.core_at(&dark, &coats, (0, -90)));
             assert!(!print.is_blind(&coats, (0, -90)));
@@ -1153,7 +1181,7 @@ pub(crate) mod tests {
                     let k = seen(i as i32 % 1280, i as i32 / 1280).unwrap_or_default();
                     px[..3].iter_mut().for_each(|v| *v = (f64::from(*v) * k).round() as u8);
                 }
-                let place = print.near(&now, &[Box::new(seen)], (0, 0), (0, 0)).unwrap();
+                let place = print.near(&now, None, &[Box::new(seen)], (0, 0), (0, 0)).unwrap();
                 assert!(place.by == (0, -up) && place.like > 0.9, "{inside} {outside}, {up}: {place:?}");
             }
         }
@@ -1173,7 +1201,7 @@ pub(crate) mod tests {
         for (how, print) in [("taken", taken), ("left", left)] {
             let print = print.unwrap_or_else(|| panic!("{how}: there is nothing to know it by"));
             assert!(print.core_at(&now, BARE, (0, 0)).is_some_and(|like| like > 0.9), "{how}");
-            let place = print.near(&next, BARE, (0, 0), (0, 0)).unwrap();
+            let place = print.near(&next, None, BARE, (0, 0), (0, 0)).unwrap();
             assert!(place.by == (0, -40) && place.like > 0.9, "{how}: {place:?}");
         }
     }
@@ -1193,9 +1221,9 @@ pub(crate) mod tests {
             image
         };
         let print = print(&table(0), Rect::new(260.0, 300.0, 60.0, 30.0));
-        assert_eq!(print.near(&table(4), BARE, (0, 0), (0, 0)).map(|p| p.by), Some((0, -4)));
+        assert_eq!(print.near(&table(4), None, BARE, (0, 0), (0, 0)).map(|p| p.by), Some((0, -4)));
         // It was moving: it goes on.
-        assert_eq!(print.near(&table(64), BARE, (0, -40), (0, -60)).map(|p| p.by), Some((0, -64)));
+        assert_eq!(print.near(&table(64), None, BARE, (0, -40), (0, -60)).map(|p| p.by), Some((0, -64)));
     }
 
     #[test]
@@ -1238,9 +1266,9 @@ pub(crate) mod tests {
             let coats: Vec<Box<dyn Fn(i32, i32) -> Option<f64>>> = (0..5).map(|_| Box::new(dark) as _).collect();
             for (what, coats) in [("", BARE), (" through five coats", &coats[..])] {
                 ms(&format!("close{what}"), &|| print.close(&after, coats, (0, -118), 3).is_some_and(|p| p.by == (0, -120)));
-                ms(&format!("near{what}"), &|| print.near(&after, coats, (0, 0), (0, 0)).is_some_and(|p| p.by == (0, -120)));
-                ms(&format!("anywhere{what}"), &|| print.anywhere(&after, coats, (0, 0), (0, 0)).is_some_and(|p| p.by == (0, -120)));
-                ms(&format!("nowhere{what}"), &|| print.anywhere(&other, coats, (0, 0), (0, 0)).is_none_or(|p| p.like < SURE));
+                ms(&format!("near{what}"), &|| print.near(&after, None, coats, (0, 0), (0, 0)).is_some_and(|p| p.by == (0, -120)));
+                ms(&format!("anywhere{what}"), &|| print.anywhere(&after, None, coats, (0, 0), (0, 0)).is_some_and(|p| p.by == (0, -120)));
+                ms(&format!("nowhere{what}"), &|| print.anywhere(&other, None, coats, (0, 0), (0, 0)).is_none_or(|p| p.like < SURE));
             }
         }
     }

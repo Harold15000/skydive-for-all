@@ -9,11 +9,12 @@ use std::collections::VecDeque;
 use super::object::tests::{around, scene};
 use super::print::tests::{blank, fill, page, paint};
 use super::tests::{Paper, is_around};
+use super::window::Window;
 use super::*;
 use crate::core::marks::{COPIED_MS, Extra, Progress, Seen, Shape, Shown, UserStep, out_of_date};
 use crate::core::screen::Frame;
 use crate::core::style::Style;
-use crate::overlay::Fonts;
+use crate::overlay::{Canvas, Fonts};
 
 const DISPLAY: Rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
 /// How long an image is on the screen, how soon there may be another one, and how long after it comes it is looked at.
@@ -1053,6 +1054,129 @@ fn a_mark_on_a_button_stays_in_its_row_whatever_changes_at_its_height() {
             }
         }
         Ok(())
+    });
+}
+
+/// A window with a list over the desktop, with the screen at 150 %. `at`: where it is, in points. `name`: what is written in each row.
+fn window_with_a_list(fonts: &Fonts, at: Point, name: &dyn Fn(usize) -> String) -> Bgra {
+    const PER: f64 = 1.5;
+    let mut image = page(1920, 1080, 0, 77);
+    let on = |image: &mut Bgra, r: Rect, color: [u8; 3]| {
+        fill(image, Rect::new((at.x + r.x) * PER, (at.y + r.y) * PER, r.w * PER, r.h * PER), color);
+    };
+    let say = |image: &mut Bgra, (x, y): (f64, f64), em: f64, text: &str, ink: u8| {
+        let mut canvas = Canvas::over(1920, 1080, &mut image.data[..]);
+        fonts.say(&mut canvas, em * PER, Point::new((at.x + x) * PER, (at.y + y) * PER), text, [ink; 3]);
+    };
+    on(&mut image, Rect::new(0.0, 0.0, 760.0, 560.0), [255; 3]);
+    on(&mut image, Rect::new(0.0, 0.0, 760.0, 44.0), [225; 3]);
+    say(&mut image, (16.0, 28.0), 14.0, "Files", 40);
+    for i in 0..10 {
+        let line = 50.0 + ROW * i as f64;
+        say(&mut image, (30.0, line + 29.0), 15.0, &name(i), 30);
+        on(&mut image, button_of(i), [200, 100, 20]);
+        say(&mut image, (619.0, line + 29.0), 14.0, "Download", 255);
+    }
+    image
+}
+
+const ROW: f64 = 48.0;
+
+/// Where the button of a row is in that window, in points.
+fn button_of(row: usize) -> Rect {
+    Rect::new(600.0, 59.0 + ROW * row as f64, 104.0, 30.0)
+}
+
+/// What was beside a window is under it when it is dragged: what is missing for that does not say that a button is the one of another row.
+#[test]
+fn the_marks_on_a_list_go_with_its_window_when_it_is_dragged() {
+    const NAMES: [&str; 7] = [
+        "Sales report.docx",
+        "Budget for next year.xlsx",
+        "Photo of the beach.jpg",
+        "Rent contract.pdf",
+        "Notes of the meeting.txt",
+        "Electricity bill.pdf",
+        "Shopping list.txt",
+    ];
+    let Ok(fonts) = Fonts::load() else { return };
+    // How far from one image to the next one, in points, how many times, and how long each image stays.
+    let ways = [
+        // The letters are not what they were.
+        ("between two pixels every other time", (14.0, 5.0), 12, 16.0),
+        ("by whole pixels", (14.0, 16.0 / 3.0), 12, 16.0),
+        ("by whole pixels, to the left and up", (-26.0 / 3.0, -4.0), 12, 16.0),
+        ("in bunches", (16.0, 38.0 / 3.0), 6, 60.0),
+        ("at once", (220.0, 152.0 / 3.0), 1, 16.0),
+    ];
+    each(ways, |(way, (x, y), steps, every)| {
+        let at = |step: i32| Point::new(200.0 + x * f64::from(step), 60.0 + y * f64::from(step));
+        let window = |step: i32| window_with_a_list(&fonts, at(step), &|i| format!("{} {i}", NAMES[i * 5 % 7]));
+        let mut desk = Desk::bare(window(0));
+        let on = |i: usize| Rect { x: at(0).x + button_of(i).x, y: at(0).y + button_of(i).y, ..button_of(i) };
+        let ids = [4, 6, 8].map(|i| (i, desk.draw(&format!("m{i}"), Shape::Box(on(i).inset(-6.0)), "")));
+        desk.run(1_000.0);
+        for step in 1..=steps {
+            desk.show(window(step));
+            desk.run(every);
+        }
+        desk.run(800.0);
+        let to = ((x * f64::from(steps)).round() as i32, (y * f64::from(steps)).round() as i32);
+        ids.iter().try_for_each(|(i, id)| is_about(format!("{way}, row {i}"), desk.at(*id), to))
+    });
+}
+
+/// Where nothing in the rows says which one is which, no other one can be clearly the one that has gone with its window.
+#[test]
+fn with_the_same_words_in_every_row_a_window_has_not_gone_to_another_one() {
+    let Ok(fonts) = Fonts::load() else { return };
+    let window = |at: Point| window_with_a_list(&fonts, at, &|_| "To be reviewed".into());
+    let from = Point::new(200.0, 60.0);
+    let before = window(from);
+    // In pixels.
+    each([(21, 8), (-13, -6), (40, 13), (47, 25), (60, -30), (330, 76)], |by| {
+        let after = window(Point::new(from.x + f64::from(by.0) / 1.5, from.y + f64::from(by.1) / 1.5));
+        [2, 4, 6].iter().try_for_each(|i| {
+            let on = button_of(*i);
+            let on = Rect::new((from.x + on.x) * 1.5, (from.y + on.y) * 1.5, on.w * 1.5, on.h * 1.5);
+            let window = Window::of(&before, &after, &[], on, 1.5);
+            let its_own = window.went(by);
+            let others = (0..10).filter(|k| k != i).map(|k| (by.0, by.1 + 72 * (k as i32 - *i as i32)));
+            let is_clear = |to: &By| {
+                let went = window.went(*to);
+                went.is_sure() && !went.may_be(&its_own)
+            };
+            let wrong: Vec<By> = others.filter(is_clear).collect();
+            let is_right = its_own.is_sure() && wrong.is_empty();
+            if is_right { Ok(()) } else { Err(format!("row {i}, {by:?}: {its_own:?}, and clearly {wrong:?}")) }
+        })
+    });
+}
+
+/// The card of a mark is taken away while its page goes, and the one over it comes with the same button to where a window could have gone.
+#[test]
+fn a_mark_does_not_go_to_another_card_when_its_own_is_taken_away() {
+    const CARD: f64 = 130.0;
+    let cards = |up: f64, gone: Option<u32>| {
+        let mut image = Bgra::filled(1280, 720, 236, 236, 236);
+        for (i, number) in (0..).zip((0..12).filter(|number| Some(*number) != gone)) {
+            let y = 80.0 + CARD * f64::from(i) - up;
+            fill(&mut image, Rect::new(293.0, y, 480.0, 118.0), [255; 3]);
+            written(&mut image, (313.0, y + 16.0), 14 + number % 3, 3 * number, 30);
+            written(&mut image, (313.0, y + 36.0), 14 + number % 7, 3 * number + 1, 60);
+            fill(&mut image, Rect::new(313.0, y + 46.0, 90.0, 30.0), [40, 40, 198]);
+            written(&mut image, (327.0, y + 56.0), 7, 52, 255);
+        }
+        browser(image)
+    };
+    let on = Rect::new(313.0, 80.0 + 2.0 * CARD + 46.0, 90.0, 30.0);
+    each([12.0, 72.0], |up| {
+        let mut desk = Desk::bare(cards(0.0, None));
+        let id = desk.draw("a", Shape::Box(on.inset(-6.0)), "");
+        desk.run(1_000.0);
+        desk.show(cards(up, Some(2)));
+        desk.run(1_200.0);
+        desk.at(id).map_or(Ok(()), |at| Err(format!("{up} up: {at:?}")))
     });
 }
 
