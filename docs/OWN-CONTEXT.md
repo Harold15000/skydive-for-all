@@ -145,8 +145,9 @@ ThreadingHTTPServer(("127.0.0.1", 8080), Service).serve_forever()
 
 ## On an iPhone
 
-The [app of the iPhone](IPHONE.md#on-the-iphone-itself) is connected in its settings, under *Connect your agent*: type the address
-and the key, or scan a QR code that has both, the address, `#` and the key:
+One that you drive from the computer goes with the files and the service of the computer. The
+[app of the iPhone](IPHONE.md#on-the-iphone-itself) is connected in its settings, under *Connect your agent*: type the address and the
+key, or scan a QR code that has both, the address, `#` and the key:
 
 ```sh
 qrencode -t ansiutf8 "http://192.168.1.20:8080#$(cat ~/.local/share/skydive-for-all/context-key.txt)"
