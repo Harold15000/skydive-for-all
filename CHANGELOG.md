@@ -6,8 +6,9 @@
   and a search on Wallapop with its price and its order. They are proven with the real model on Linux, the one of Wallapop on its
   page and the others on a copy of theirs.
 - **A message or a post that is for later, or that you will send yourself, is left written**, and one that you take back is not
-  sent. When the app sees that you have said so, it does not give the model the steps that send it, and tells it to leave it there.
-  It does not wait until that time: then you press the button, or ask again. It is the model who decides, and it can get it wrong.
+  sent. When the app sees that you have said so, it does not give the model the steps that it came with, which send it. It does not
+  see it always, nor does it wait until that time: then you press the button, or ask again. It is the model who decides, and it can
+  get it wrong.
 - **On an iPhone, it finds an app by what people call it**, such as Google Photos or Twitter, whatever is under its icon. The steps
   for thirty of the apps that people use most are written, but the app does not have them yet: they wait to be proven on a real
   iPhone, with `tools/catalog/phone.py`.
