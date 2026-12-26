@@ -33,9 +33,17 @@ struct AskIntent: LiveActivityIntent {
 @available(iOS, deprecated: 26) extension TalkIntent: ForegroundContinuableIntent {}
 @available(iOS, deprecated: 26) extension AskIntent: ForegroundContinuableIntent {}
 
+/// Why it cannot be, for iOS to say it over the app that they are in.
+private struct Trouble: Error, CustomLocalizedStringResourceConvertible {
+    let why: String
+    var localizedStringResource: LocalizedStringResource { "\(why)" }
+}
+
 private extension ForegroundContinuableIntent {
-    /// It has to be in the app. iOS opens it or, if it wants the person to say so, asks them with these words.
+    /// It has to be in the app. iOS opens it or, if it wants the person to say so, asks them with these words. Not in the middle of something: to open
+    /// the app stops it.
     @MainActor func come(because missed: Engine.Missed) async throws {
+        guard !missed.isBusy else { throw Trouble(why: missed.why) }
         guard #available(iOS 26, *) else {
             throw needsToContinueInForegroundError("\(missed.why)") { await Engine.shared.open(missed) }
         }

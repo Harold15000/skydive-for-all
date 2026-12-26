@@ -32,6 +32,7 @@ use crate::openai::voice::AudioSource;
 use crate::phone::link::{Address, Link};
 use crate::phone::session::{Around, Session, begin, windows};
 use crate::phone::{self, Leaves};
+use crate::run::Run;
 use panel::{Panel, STARTUP, Wrong};
 
 /// While the app is in front, the hand is looked for this often: until it is there, and to know that it still is.
@@ -101,6 +102,10 @@ struct Now {
     is_held: bool,
     /// The microphone is open.
     hears: bool,
+    /// They have let go of it, and what they said is still to come.
+    is_let_go: bool,
+    /// They have left the app while they talked, with a button of the phone, and they go on.
+    talks_on: bool,
     /// There is something to do, or there is about to be.
     works: bool,
     /// What they said with the button is not a task yet.
@@ -163,6 +168,8 @@ struct Shown {
     key: &'static str,
     last: Mutex<Value>,
     state: Arc<State>,
+    /// What does the tasks, once there is one.
+    run: OnceLock<Arc<Run>>,
 }
 
 impl Shown {
@@ -172,9 +179,11 @@ impl Shown {
         let mut now = words::shown(screen, ui(), self.key);
         now["what"] = json!("screen");
         let state = self.state.now();
-        // While somebody talks, a computer still shows what it had asked, what it had answered or what it is doing. Here the whole screen listens,
-        // and whoever has pressed a button in another app has nothing else to know it by.
-        if state.is_held && state.hears || screen.said {
+        let is_covered = !screen.active && !screen.hands_free;
+        let is_coming = state.is_let_go && is_covered && self.run.get().is_some_and(|run| run.bridge.is_holding_speech());
+        // While somebody talks, and until it is known what they have said, a computer still shows what it had asked, what it had answered or what it
+        // is doing. Here the whole screen listens, and whoever has pressed a button in another app has nothing else to know it by.
+        if state.is_held && state.hears || screen.said || is_coming {
             (now["title"], now["face"], now["active"]) = (json!(ui().text("Listening", "Escuchando")), json!("listening"), json!(true));
         }
         // Whoever holds the button knows it. What there is to read then is what they say or, until they say something, what they answer to.
@@ -182,7 +191,7 @@ impl Shown {
             now["detail"] = Value::Null;
         }
         // For as long as it is not over there is something to see or to stop from outside of the app. With a finger on the button nobody is there.
-        now["open"] = json!(works || screen.told || screen.hands_free || screen.active && !state.is_held);
+        now["open"] = json!(works || screen.told || screen.hands_free || is_coming || screen.active && !state.is_held);
         let mut last = lock(&self.last);
         now["ends"] = json!(last["ends"].as_u64().unwrap_or_default() + u64::from(words::is_an_end(&last, &now)));
         if *last != now {
@@ -235,7 +244,7 @@ pub fn start(how: &Start, host: Arc<dyn Host>) -> Result<(), String> {
     let link = Link::new(Address::load(&how.link).unwrap_or_else(|_| Address::awaited(&how.link)));
     let phone = phone::put_to_work(link.clone(), &log);
     let (state, leaves) = (Arc::new(State::default()), phone.leaves());
-    let shown = Arc::new(Shown { host: host.clone(), key: config.talk_key.label(), last: Mutex::default(), state: state.clone() });
+    let shown = Arc::new(Shown { host: host.clone(), key: config.talk_key.label(), last: Mutex::default(), state: state.clone(), run: OnceLock::new() });
     let (shows, heard, hears) = (shown.clone(), host.clone(), state.clone());
     let said = config.test_voice.as_ref().map(|said| how.folder.join(said));
     let is_said = said.is_some();
@@ -250,6 +259,7 @@ pub fn start(how: &Start, host: Arc<dyn Host>) -> Result<(), String> {
     // The one of the tests goes in as the other.
     let session = Session::start(&how.folder, &Config { test_voice: None, ..config.clone() }, &log, &phone, around)?;
     session.shell.set_test_voice(is_said);
+    let _ = shown.run.set(session.run.clone());
 
     let (shell, lessons, memory) = (session.shell.clone(), session.lessons.clone(), session.memory.clone());
     let entry = if cfg!(any(target_abi = "sim", test)) {
@@ -335,8 +345,12 @@ impl Engine {
                 if gesture == TalkGesture::Pressed {
                     self.can_go_on()?;
                 }
-                self.state.change(|now| now.is_held = gesture == TalkGesture::Pressed);
+                self.state.change(|now| (now.is_held, now.is_let_go) = (gesture == TalkGesture::Pressed, gesture == TalkGesture::Released));
                 shell.talk(gesture);
+                if gesture != TalkGesture::Pressed && self.state.now().talks_on {
+                    self.state.change(|now| now.talks_on = false);
+                    shell.set_at_hand(false);
+                }
                 done()
             }
             // The settings change it too, but not while it works or just after: on a computer the model sees their window, and here it never does.
@@ -406,8 +420,12 @@ impl Engine {
         if is && !now.is_brought_back() {
             self.session.shell.takeover(if now.is_said { Rejection::TakeoverEscape } else { Rejection::TakeoverClick });
         }
-        self.state.change(|now| (now.is_open, now.times) = (is, now.times + u64::from(is)));
-        self.session.shell.set_at_hand(is);
+        let talks_on = !is && now.is_held;
+        self.state.change(|now| (now.is_open, now.times, now.talks_on) = (is, now.times + u64::from(is), talks_on));
+        // The voice leaves with them, but not from under what they are saying.
+        if !talks_on {
+            self.session.shell.set_at_hand(is);
+        }
     }
 
     /// Takes the app away from the front whenever there is something to do. Each new word makes the phone forget what it has not begun yet, and

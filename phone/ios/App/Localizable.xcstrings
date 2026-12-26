@@ -541,6 +541,16 @@
         }
       }
     },
+    "No words heard. Try again." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se oyeron palabras. Prueba otra vez."
+          }
+        }
+      }
+    },
     "One moment…" : {
       "localizations" : {
         "es" : {
@@ -587,6 +597,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Personas, proyectos o marcas, tal como tú los escribes."
+          }
+        }
+      }
+    },
+    "Ready" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Listo"
           }
         }
       }

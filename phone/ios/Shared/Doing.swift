@@ -25,6 +25,9 @@ struct Doing: Codable, Hashable {
         return String(detail.dropFirst().dropLast())
     }
 
+    /// What there is to read is for the person to answer, or to do.
+    var isQuestion: Bool { tone == .accent && face == .idle }
+
     /// With what fits in an activity: iOS takes 4 KB in all.
     var short: Doing {
         var short = self

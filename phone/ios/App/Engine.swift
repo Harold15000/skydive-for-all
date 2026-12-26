@@ -46,12 +46,21 @@ final class Engine {
         var guide: URL
     }
 
+    /// Where it keeps what is its own.
+    private static let own = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    /// For so many seconds, to ask for it again is still to have finished.
+    private static let isTheSame = 1.5
+
     @ObservationIgnored private let live = Live()
     @ObservationIgnored private var isInFront = false
     /// It has been asked to listen from outside of the app, and is seeing whether it can.
     @ObservationIgnored private var isComing = false
     /// How many times it has done it.
     @ObservationIgnored private var times = 0
+    /// It has known by itself that they had finished, and what they said is still to come: until then it says that it listens.
+    @ObservationIgnored private var isEnding = false
+    /// When that last came.
+    @ObservationIgnored private var finished = Date.distantPast
     /// What is asked for goes in its turn, and what can take seconds in another line: to stop never waits for a change in the settings.
     @ObservationIgnored private let orders = DispatchQueue(label: "skydive.orders", qos: .userInitiated)
     @ObservationIgnored private let changes = DispatchQueue(label: "skydive.changes", qos: .userInitiated)
@@ -72,15 +81,14 @@ final class Engine {
     func start() {
         live.clean()
         let files = FileManager.default
-        let own = files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         // Just installed. iOS keeps what a deleted app had in the Keychain, and whoever deleted it wanted no key here.
-        if !files.fileExists(atPath: own.path) { Keychain.forget() }
+        if !files.fileExists(atPath: Engine.own.path) { Keychain.forget() }
         let shared = files.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let how = Engine.written([
             "app": Bundle.main.bundleIdentifier ?? "",
             // As it is under its icon.
             "name": Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "",
-            "folder": own.path,
+            "folder": Engine.own.path,
             // Where the Mac leaves what says where the hand is.
             "link": shared.appendingPathComponent("link.json").path,
             "language": Locale.preferredLanguages.first ?? "en",
@@ -112,10 +120,10 @@ final class Engine {
     func front(_ isIt: Bool) {
         isInFront = isIt
         Sound.isInFront.store(isIt, ordering: .relaxed)
-        // Whoever opens it takes the phone back, and out of sight there is no finger on the drop.
+        // Out of sight there is no finger on the drop, and whoever opens it takes the phone back. Who leaves goes to where it is to act, and goes on
+        // talking.
         release(isCancelled: true)
-        hang(isCancelled: true)
-        if !isIt { news = nil }
+        if isIt { hang(isCancelled: true) } else { news = nil }
         order(["what": "front", "is": isIt])
         live.front(isIt)
         guard isIt else { return }
@@ -181,6 +189,8 @@ final class Engine {
         let why: String
         /// There it can listen.
         var isHeard = true
+        /// It is at something else, which would stop there.
+        var isBusy = false
     }
 
     /// With a button of the phone or with Siri. It listens in the app that they are in, until they have finished talking or until they ask for it again.
@@ -193,49 +203,51 @@ final class Engine {
             await listen(false)
             return nil
         }
-        // Whoever asks again because it takes a moment has it on its way.
-        guard !isHeld, !isComing else { return nil }
+        // Whoever asks again because it takes a moment has it on its way. And whoever wanted to end it, just as it ended by itself, has ended it.
+        guard !isHeld, !isComing, doing.face != .listening, Date.now.timeIntervalSince(finished) > Engine.isTheSame else { return nil }
         isComing = true
         defer { isComing = false }
-        if let why = await lacks(toHear: true) { return Missed(why: why) }
-        let here = Missed(why: String(localized: "iOS does not let it listen from outside of the app. Here it can: talk."))
+        let isBusy = doing.open
+        if let why = await lacks(toHear: true) { return Missed(why: why, isBusy: isBusy) }
+        let here = Missed(why: String(localized: "iOS does not let it listen from outside of the app. Here it can: talk."), isBusy: isBusy)
         // First what there is to see of it: iOS takes the sound away from who listens there without it.
         live.call(Doing(title: String(localized: "Listening"), face: .listening, active: true, open: true))
         guard live.isThere || isInFront, await Sound.isGiven() else {
-            live.call(nil)
+            live.hang(isAwaited: false)
             return here
         }
         // They have opened it in the meantime, and talk to it there.
         guard !isHeld, !doing.handsFree else {
-            live.call(nil)
+            live.hang(isAwaited: false)
             return nil
         }
         isCalled = true
         let before = doing
         if let why = await answer(["what": "talk", "is": "pressed"]).why {
             isCalled = false
-            live.call(nil)
+            live.hang(isAwaited: false)
             await Sound.giveBack()
-            return Missed(why: why)
+            return Missed(why: why, isBusy: isBusy)
         }
         guard await follow() else {
             hang(isCancelled: true)
             // iOS had given the sound. It is something else, such as the connection, and the engine says what it knows of it.
             let news = doing == before || doing.ready ? nil : doing.detail
-            return Missed(why: news ?? String(localized: "It did not work. Try again."), isHeard: false)
+            return Missed(why: news ?? String(localized: "It did not work. Try again."), isHeard: false, isBusy: isBusy)
         }
         return nil
     }
 
     /// What they have said to Siri, or written in a shortcut. Why it cannot be, if it cannot.
     func ask(_ task: String) async -> Missed? {
-        if let why = await lacks(toHear: false) { return Missed(why: why, isHeard: false) }
+        let isBusy = doing.open
+        if let why = await lacks(toHear: false) { return Missed(why: why, isHeard: false, isBusy: isBusy) }
         live.call(Doing(title: String(localized: "One moment…"), face: .thinking, active: true, open: true))
         let why = await answer(["what": "task", "text": task]).why
         // Until the engine says that it has something to do, nothing else keeps there what there is to see of it.
         if why == nil { await wait(2) { self.doing.open } }
-        live.call(nil)
-        return why.map { Missed(why: $0, isHeard: false) }
+        live.hang(isAwaited: why == nil)
+        return why.map { Missed(why: $0, isHeard: false, isBusy: isBusy) }
     }
 
     /// In the app what could not be out of it. It is said why, unless it is there already. It listens until it is turned off.
@@ -249,7 +261,7 @@ final class Engine {
         guard isCalled else { return }
         isCalled = false
         order(["what": "talk", "is": isCancelled ? "cancelled" : "released"])
-        live.call(nil)
+        live.hang(isAwaited: !isCancelled)
     }
 
     /// Hears when they have finished. It comes back once it is known whether iOS lets it listen here.
@@ -272,8 +284,13 @@ final class Engine {
                 if doing.quoted != old { old = nil }
                 // With nothing heard it is also the engine who says so.
                 let understood = old == nil ? doing.quoted : nil
-                if ear.hear(skydive_level(), understood, at: Date.now.timeIntervalSince(began)) != .more { return hang(isCancelled: false) }
-                try? await Task.sleep(for: .milliseconds(50))
+                switch ear.hear(skydive_level(), understood, at: Date.now.timeIntervalSince(began)) {
+                case .more: try? await Task.sleep(for: .milliseconds(50))
+                case .all:
+                    isEnding = true
+                    return hang(isCancelled: false)
+                case .nothing: return hang(isCancelled: false)
+                }
             }
         }
         return true
@@ -421,6 +438,7 @@ final class Engine {
     }
 
     private func show(_ doing: Doing) {
+        if isEnding, doing.face != .listening { (isEnding, finished) = (false, .now) }
         self.doing = doing
         live.follow(doing)
     }

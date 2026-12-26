@@ -813,6 +813,46 @@ fn over_an_answer_it_says_that_it_listens() {
     });
 }
 
+/// The words can come when the finger is up already, and there can be none. Until that is known it listens: what it had answered is not news.
+#[test]
+fn over_an_answer_it_listens_until_it_is_known_what_was_said() {
+    alone("ios::tests::over_an_answer_it_listens_until_it_is_known_what_was_said", || {
+        let words = "Press the button that says Done";
+        let openai = openai_that(vec!["answer It is ten", "click 340 82"], move |what, times| match (what, times) {
+            (Sound::Ends, 1) => vec![closed(1), takes(700), all(1, "")],
+            (Sound::Ends, _) => vec![closed(2), takes(700), all(2, words)],
+            _ => Vec::new(),
+        });
+        let app = App::that_hears(&openai);
+        ask(json!({"what": "task", "text": "What time is it?"}));
+        assert_eq!(app.shows("Answer"), "It is ten");
+        let answer = ask(json!({"what": "screen"}));
+
+        let talks = || {
+            app.mark();
+            ask(json!({"what": "talk", "is": "pressed"}));
+            app.until("that it listens", |told| told["face"] == "listening");
+            std::thread::sleep(Duration::from_millis(400));
+            app.mark();
+            ask(json!({"what": "talk", "is": "released"}));
+            Instant::now()
+        };
+        let let_go = talks();
+        app.shows("Answer");
+        assert!(let_go.elapsed() > Duration::from_millis(600), "{:#?}", app.told());
+        let told = app.told();
+        let (last, until_then) = told.split_last().unwrap();
+        assert!(until_then.iter().all(|told| told["face"] == "listening" && told["active"] == true && told["open"] == true), "{told:#?}");
+        // The same one: it has not come to an end again.
+        assert_eq!(last, &answer);
+
+        talks();
+        app.shows("Done");
+        assert!(app.told().iter().all(|told| told["title"] != "Answer"), "{:#?}", app.told());
+        assert_eq!(app.fake.done().last().map(String::as_str), Some("tap Done"));
+    });
+}
+
 /// What was said with the button is still being written down, and there is no task yet.
 #[test]
 fn to_come_back_before_it_is_understood_drops_what_was_said() {
@@ -994,6 +1034,30 @@ fn it_is_ready_to_hear_only_while_it_is_in_front() {
         ask(json!({"what": "talk", "is": "released"}));
         app.shows("Done");
         assert_eq!(app.fake.done(), ["app of before", "tap Done"]);
+    });
+}
+
+/// A button of the phone also makes it listen in the app itself, and from there they go to where it has to act.
+#[test]
+fn who_leaves_it_while_they_talk_goes_on_talking() {
+    alone("ios::tests::who_leaves_it_while_they_talk_goes_on_talking", || {
+        let words = "Press the button that says Done";
+        let openai = openai(words, "click 340 82");
+        let app = App::that_hears(&openai);
+        ask(json!({"what": "talk", "is": "pressed"}));
+        app.until("the first word", |told| told["detail"].as_str().is_some_and(|heard| heard.contains("Press")));
+        app.phone().open(NOTES);
+        app.until("the last one", |told| told["detail"].as_str().is_some_and(|heard| heard.contains(words)));
+        ask(json!({"what": "talk", "is": "released"}));
+        app.shows("Done");
+        assert_eq!(app.fake.done().last().map(String::as_str), Some("tap Done"));
+
+        // Afterwards there is nobody at the other end. That of the model is always there.
+        let until = Instant::now() + LONG;
+        while openai.seen.open.load(Ordering::SeqCst) != 1 {
+            assert!(Instant::now() < until, "{:?} {:?}", openai.seen.open, openai.seen.paths);
+            std::thread::sleep(Duration::from_millis(5));
+        }
     });
 }
 
