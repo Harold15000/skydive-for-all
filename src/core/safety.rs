@@ -253,10 +253,18 @@ fn blocked_apps(os: Os) -> &'static [&'static str] {
             "regedit",
         ],
         Os::Linux => &[
+            "keepass",
+            "keepass2",
             "keepassxc",
             "org.keepassxc.keepassxc",
+            "org.gnome.world.secrets",
             "bitwarden",
             "1password",
+            "nordpass",
+            "enpass",
+            "keeper password manager",
+            "keeperpasswordmanager",
+            "keeperpassword",
             "proton pass",
             "proton-pass",
             "protonpass",
@@ -273,7 +281,7 @@ fn blocked_apps(os: Os) -> &'static [&'static str] {
             "hyprlock",
             "kwalletmanager5",
         ],
-        // The OVC ones (`SafetyPolicy.blockedApps`), by app identifier.
+        // The OVC ones (`SafetyPolicy.blockedApps`) and the rest of the managers that Windows blocks, by app identifier.
         Os::Mac => &[
             "com.apple.scripteditor2",
             "com.apple.automator",
@@ -289,6 +297,23 @@ fn blocked_apps(os: Os) -> &'static [&'static str] {
             "com.apple.shortcuts",
             "com.apple.security.authorizationhost",
             "com.lastpass.lastpassmacdesktop",
+            "com.lastpass.lastpass",
+            "org.keepassxc.keepassxc",
+            "com.hicknhacksoftware.macpass",
+            "com.markmcguill.strongbox",
+            "com.markmcguill.strongbox.pro",
+            "com.markmcguill.strongbox.mac",
+            "com.keepassium.ios",
+            "com.keepassium.ios.pro",
+            "com.outercorner.secrets",
+            "com.dashlane.dashlanephonefinal",
+            "com.nordsec.nordpass",
+            "in.sinew.enpass-desktop",
+            "com.sibersystems.roboformmac",
+            "com.sibersystems.roboform",
+            "com.keepersecurity.passwordmanager",
+            "com.callpod.keepermac.lite",
+            "me.proton.pass.electron",
         ],
     }
 }
@@ -451,6 +476,55 @@ mod tests {
         // Omarchy ships Proton Pass.
         assert!(is_blocked_app(Os::Linux, Some("Proton Pass")));
         assert!(is_blocked_app(Os::Linux, Some("proton-pass")));
+    }
+
+    /// What the README says of the password managers is so on the three systems: one that is only on the list of one of them is missing
+    /// from the others.
+    #[test]
+    fn a_password_manager_is_blocked_on_every_system_that_it_has() {
+        // The program on Windows, the identifiers of the app on the Mac, and the class of the window on Linux.
+        let managers: [(&[&str], &[&str], &[&str]); 10] = [
+            (&["1Password"], &["com.1password.1password", "com.agilebits.onepassword7"], &["1Password"]),
+            (&["Bitwarden"], &["com.bitwarden.desktop"], &["Bitwarden"]),
+            (
+                &["KeePass.exe", "KeePassXC.exe"],
+                &[
+                    "org.keepassxc.keepassxc",
+                    "com.hicknhacksoftware.MacPass",
+                    "com.markmcguill.strongbox",
+                    "com.markmcguill.strongbox.pro",
+                    "com.markmcguill.strongbox.mac",
+                    "com.keepassium.ios",
+                    "com.keepassium.ios.pro",
+                    "com.outercorner.Secrets",
+                ],
+                &["KeePass.exe", "KeePass2", "KeePassXC", "org.keepassxc.KeePassXC", "org.gnome.World.Secrets"],
+            ),
+            // On Linux these two are only in the browser.
+            (&["LastPass.exe"], &["com.lastpass.LastPassMacDesktop", "com.lastpass.LastPass"], &[]),
+            (&["Dashlane.exe"], &["com.dashlane.dashlanephonefinal"], &[]),
+            (&["NordPass.exe"], &["com.nordsec.nordpass"], &["NordPass"]),
+            (&["Enpass.exe"], &["in.sinew.Enpass-Desktop"], &["Enpass"]),
+            (&["RoboForm.exe"], &["com.sibersystems.RoboFormMac", "com.sibersystems.RoboForm"], &[]),
+            (
+                &["Keeper.exe", "KeeperPasswordManager.exe"],
+                &["com.keepersecurity.passwordmanager", "com.callpod.keepermac.lite"],
+                &["Keeper Password Manager", "keeperpasswordmanager", "keeperpassword"],
+            ),
+            (&["Proton Pass.exe", "ProtonPass.exe"], &["me.proton.pass.electron"], &["Proton Pass", "proton-pass"]),
+        ];
+        let mut open = Vec::new();
+        for (windows, mac, linux) in &managers {
+            for (os, names) in [(Os::Windows, windows), (Os::Mac, mac), (Os::Linux, linux)] {
+                open.extend(names.iter().filter(|name| !is_blocked_app(os, Some(name))).map(|name| (os, *name)));
+            }
+        }
+        assert!(open.is_empty(), "{open:?}");
+        // One that comes to Windows has to come here too, and so to the others.
+        let of_the_system = ["credentialuibroker", "consent", "logonui", "lockapp", "credwiz", "powershell_ise", "pad.console.host", "regedit"];
+        let known: Vec<String> = managers.iter().flat_map(|(windows, ..)| windows.iter().map(|name| app_key(name))).collect();
+        let new: Vec<_> = blocked_apps(Os::Windows).iter().filter(|name| !of_the_system.contains(name) && !known.iter().any(|k| k == *name)).collect();
+        assert!(new.is_empty(), "nobody has said how they are called on the other systems: {new:?}");
     }
 
     // The names of the keys of a PC. The Mac has its own test.
