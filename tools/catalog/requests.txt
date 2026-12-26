@@ -4457,7 +4457,11 @@ messenger-message|Message the seller on Facebook
 whatsapp-message|No Instagram, please: just text Ana on WhatsApp that I'm late
 whatsapp-message|No Telegram, send it to Ana on WhatsApp
 whatsapp-message|Manda un WhatsApp a Ana, no Instagram
+social-post|Publica en Threads, no X, que cerramos
+social-post|Post on Threads, no X, that we are closed
 wallapop-search|Procura uma bicicleta no Wallapop
+social-post|Publica no X que fechamos
+social-post|Publica no Threads que fechamos
 whatsapp-message|Schreib Ana über WhatsApp, dass ich komme
 youtube-play|Spiel auf YouTube eine Doku über Wale
 netflix-keys|Auf Netflix den Vorspann überspringen
@@ -4700,13 +4704,9 @@ netflix-keys|Überspring das Intro auf Netflix
 -|Post that the shop is closed, no X
 -|Publica que cerramos, no X
 -|Publica que cerramos, no Threads
--|Publica en Threads, no X, que cerramos
--|Post on Threads, no X, that we are closed
 -|Pregunta la capital de Perú, no ChatGPT
 -|Ask what the capital of Peru is, no ChatGPT
 -|Manda uma mensagem à Ana no Telegram
--|Publica no X que fechamos
--|Publica no Threads que fechamos
 -|Ruf über FaceTime meine Mutter an
 -|Ruf über Telegram Jonas an
 -|Ruf Mama über FaceTime an
@@ -4766,3 +4766,51 @@ netflix-keys|Überspring das Intro auf Netflix
 -|Öffne über Google Docs ein neues Dokument
 -|Über WhatsApp Ana schreiben, dass ich komme
 -|Über WhatsApp eine Nachricht an Ana schicken
+-|Escribe un tuit en Notas para publicarlo luego
+-|Escribe un tuit en Notas sobre la feria
+-|Escribe un tuit en mis notas
+-|Write a tweet in Notes about the fair
+-|Write me a tweet about the fair and show it to me
+-|Write a tweet for me to review
+-|Escribe un tuit y enséñamelo antes de publicarlo
+-|Escribe un tuit pero no lo publiques
+-|Pregunta a ChatGPT un tuit sobre la feria
+-|Haz un tuit con la foto que acabo de hacer
+-|Lee el último tuit de Ana
+-|Pon el tuit de Ana en favoritos
+-|Post a letter to my mum
+-|Tweet at Ana that the shop is closed
+-|Comparte mi pantalla en X
+-|Comparte este artículo en X con Ana
+-|Retuitea a Ana
+-|Share the X link with Ana on WhatsApp
+-|Ask Claude if he is coming tonight
+-|Ask Claude to call me back
+-|Ask Claude what time he is arriving
+-|Demande à Claude quand il arrive
+-|Demande à Claude à quelle heure il arrive
+-|Demande à Claude de m'appeler
+-|Demande à Claude s'il a fini
+-|Demande à Claude si elle a reçu le colis
+-|Frag Claude, ob er kommt
+-|Frag Claude, wann er kommt
+-|Chiedi a Claude quando arriva
+-|Pregúntale a Claude a qué hora llega
+-|Pregúntale a Claude si viene a cenar
+-|Pergunta ao Claude a que horas chega
+-|Pregunta a Gemma si viene
+-|Dile a Claude que me llame
+-|Pide a Claude que me llame
+-|Abre Mensajes y pregunta a Claude si viene
+-|Escribe a Claude que ya voy
+-|Open the page linked in the email
+-|Open the site linked in Ana's message
+-|Find the article linked in the newsletter
+-|Find the recipe linked in the video
+-|Show me the page linked in this note
+-|Show me the photo linked in the email
+-|Look up the paper linked in the footnote
+-|Check the address linked in the invitation
+-|Get the file linked in the mail
+-|Search for the shop linked in the bio
+-|Put on the song linked in the message
