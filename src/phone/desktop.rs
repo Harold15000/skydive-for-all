@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::hands::{HOME, Hands};
+use super::hands::Hands;
 use super::link::{App, Element, Front, Link, Order, State, Trouble, mark};
 use super::{apps, guard, is_here, row};
 use crate::core::clock::{now_ms, sleep_ms};
@@ -17,8 +17,6 @@ use crate::core::screen::FrameSource;
 const PATIENCE_MS: f64 = 4_000.0;
 /// How many of the last places, and of the last apps, are remembered. A swipe has two places.
 const REMEMBERED: usize = 8;
-/// Where the icons of the apps are, besides the home screen: in what its search finds.
-const SEARCH: &str = "com.apple.Spotlight";
 /// A field that opens another one gives it the keyboard this long after the finger is up, at most.
 const KEYBOARD_MS: f64 = 700.0;
 const LOOK_EVERY_MS: f64 = 25.0;
@@ -148,13 +146,10 @@ impl PhoneDesktop {
         now_ms() >= from + self.hands.patience() || self.hands.has_forgotten_since(from)
     }
 
-    /// Whether what is touched there opens an app that is off limits: its icon, or what a search finds. It is called as the app, and what else
-    /// it says goes after a comma.
+    /// Whether what is touched there opens an app that is off limits: its icon, or what a search finds.
     fn opens_off_limits(&self, lineage: &[Element], app: &Front) -> bool {
-        let Some(on) = mark(lineage).filter(|_| [HOME, SEARCH].iter().any(|id| app.id.eq_ignore_ascii_case(id))) else { return false };
-        let name = on.label.split(", ").next().unwrap_or_default();
-        let is_it = |app: &App| app.name == name && guard::is_off_limits(&app.id, &app.name);
-        guard::is_called_as_one(name) || self.link.apps().unwrap_or_default().iter().any(is_it)
+        let on = mark(lineage).filter(|_| guard::has_icons(&app.id));
+        on.is_some_and(|on| guard::is_the_icon_of_one(&on.label, &self.link.apps().unwrap_or_default()))
     }
 }
 
@@ -959,7 +954,16 @@ mod with_a_phone {
             phone.open(HOME);
         });
         // By its name, with what it has to say, and by what the list of apps tells of it.
-        for (label, can_be) in [("Banco del Pueblo", false), ("Banco del Pueblo, 3 new items", false), ("Mine", false), ("Pueblo", true)] {
+        for (label, can_be) in [
+            ("Banco del Pueblo", false),
+            ("Banco del Pueblo, 3 new items", false),
+            ("Mine", false),
+            // That of Apple in another language, and one that the list does not have yet.
+            ("Cartera", false),
+            ("Contraseñas", false),
+            ("imagin", false),
+            ("Pueblo", true),
+        ] {
             bench.changes(|phone| phone.show(vec![Item::button(label, THERE)]));
             assert_eq!(bench.run("click 233 442").reason(), (!can_be).then_some(Rejection::SecureField), "{label}");
         }
@@ -970,6 +974,64 @@ mod with_a_phone {
             phone.show(vec![Item::button("Banco del Pueblo", THERE)]);
         });
         bench.does("click 233 442");
+    }
+
+    /// There Return opens the first thing that is found, and it is not touched by its icon either. What the phone proposes besides is only there.
+    #[test]
+    fn return_in_the_search_of_the_phone_does_not_open_what_is_off_limits() {
+        const SEARCH: &str = "com.apple.Spotlight";
+        const FIRST: [f64; 4] = [30.0, 200.0, 66.0, 84.0];
+        const SECOND: [f64; 4] = [130.0, 200.0, 66.0, 84.0];
+        const BOTTOM: [f64; 4] = [16.0, 440.0, 370.0, 44.0];
+        for (written, found, can_be) in [
+            ("chase", ["Chase", "Notes"], false),
+            ("Cart", ["Cartera", "Notes"], false),
+            // By another name, as it has it at the top; and as it is called, wherever it is.
+            ("money", ["Mine", "Notes"], false),
+            ("min", ["Notes", "Mine"], false),
+            ("not", ["Notes", "Wallet"], true),
+            ("notes", ["Notes", "Chase"], true),
+        ] {
+            for is_at_once in [false, true] {
+                let mut bench = bench_with(|phone| {
+                    phone.install("com.example.santander", "Mine");
+                    phone.install(SEARCH, "");
+                    phone.open(SEARCH);
+                    phone.show(vec![Item::button(found[0], FIRST), Item::button(found[1], SECOND), Item::search("Search", BOTTOM)]);
+                    phone.keyboard_to("Search");
+                });
+                if is_at_once {
+                    bench.run(&format!("type {written}\\n"));
+                } else {
+                    bench.does(&format!("type {written}"));
+                    bench.run("key return");
+                }
+                let has_returned = bench.done().iter().any(|done| done == "key return" || done.contains('\n'));
+                assert_eq!(has_returned, can_be, "{written} {is_at_once} {:?}", bench.fake.done());
+            }
+        }
+    }
+
+    /// However it is touched, and also if it comes up later.
+    #[test]
+    fn a_button_that_costs_something_is_not_touched_though_nobody_knows_what_it_does() {
+        const TOTAL: [f64; 4] = [16.0, 200.0, 370.0, 44.0];
+        let pay = || vec![Item::text("Total 25,00 €", TOTAL), Item::button("Abonar 25 €", DONE)];
+        let mut bench = bench_with(|phone| {
+            phone.install("com.example.shop", "Shop");
+            phone.open("com.example.shop");
+            phone.show(pay());
+        });
+        for line in ["click 340 82", "click 340 82 double", "click 340 82 right", "hold 340 82"] {
+            assert_eq!((bench.run(line).reason(), bench.done()), (Some(Rejection::SecureField), vec![]), "{line}");
+        }
+        bench.changes(|phone| {
+            phone.show(vec![Item::button("Continue", TOTAL)]);
+            phone.when_touched("Continue", move |phone| phone.show(pay()));
+        });
+        bench.does("click 200 222");
+        assert_eq!(bench.run("click_when Abonar 25 €").reason(), Some(Rejection::SecureField));
+        assert_eq!(bench.done(), ["tap Continue"]);
     }
 
     /// It covers what the model saw at the bottom, and a key would write one more letter.

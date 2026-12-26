@@ -734,14 +734,23 @@ impl Link {
         self.ask("/v1/controls?hidden=1")?.part("controls")
     }
 
-    /// Whether Return would press a button that only the person may press. In a field that takes several lines it begins another one, and in
-    /// one to search in it searches.
-    fn is_return_refused(&self) -> Result<bool, Trouble> {
+    /// Why this one, that presses Return, is not done, if it would press a button that only the person may press or open an app that is off limits.
+    /// In a field that takes several lines it begins another one, and in one to search in it searches: only that of the phone opens what it finds.
+    fn return_refused(&self, order: &Order) -> Result<Option<&'static str>, Trouble> {
         let state = self.state()?;
-        if state.focus.as_ref().is_some_and(|field| field.is_search || field.takes_lines) {
-            return Ok(false);
+        let field = state.focus.as_ref();
+        if let Some(field) = field.filter(|field| guard::finds_apps(field, &state.app.id)) {
+            // What the order writes before it is not there yet.
+            let more = if let Order::Type { text, .. } = order { text.split('\n').next().unwrap_or_default() } else { "" };
+            let written = self.value(&field.id)? + more;
+            let is_one = guard::is_found_by_return(&written, field, &self.every_control()?, &self.apps().unwrap_or_default());
+            return Ok(is_one.then_some("Return could open an app that is off limits"));
         }
-        Ok(guard::is_return_only_for_the_user(state.focus.as_ref(), &self.every_control()?, &state.app))
+        if field.is_some_and(|field| field.is_search || field.takes_lines) {
+            return Ok(None);
+        }
+        let is_one = guard::is_return_only_for_the_user(field, &self.every_control()?, &state.app);
+        Ok(is_one.then_some("Return could press a button that pays"))
     }
 
     /// What is written in the field that has the keyboard, if it is this one.
@@ -836,9 +845,10 @@ impl Link {
     }
 
     fn ask_for(&self, order: &Order, is_wanted: &dyn Fn() -> bool) -> Result<(), Trouble> {
-        if order.presses_return() && self.is_return_refused()? {
-            let message = "Return could press a button that pays".into();
-            return Err(Trouble::Refused { status: 403, code: "secure_field".into(), message });
+        if order.presses_return()
+            && let Some(why) = self.return_refused(order)?
+        {
+            return Err(Trouble::Refused { status: 403, code: "secure_field".into(), message: why.into() });
         }
         let (path, body, lasts) = order.spoken(self)?;
         if !is_wanted() {

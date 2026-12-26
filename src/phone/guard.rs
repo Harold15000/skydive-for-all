@@ -6,7 +6,7 @@ use std::sync::{LazyLock, RwLock};
 
 use super::apps::words;
 use super::hands::HOME;
-use super::link::{Element, Front, Look};
+use super::link::{App, Element, Front, Look};
 use super::{OWN, is_own, pays};
 use crate::core::os::Os;
 use crate::core::safety::is_blocked_app;
@@ -28,14 +28,36 @@ const ANY: &str = "*";
 /// Anywhere in a word of the name or of the identifier: Bankinter, Kutxabank, com.bancomer.
 const IN_A_WORD: &[&str] = &[
     "bank", "banco", "banca", "banque", "sparkasse", "raiffeisen", "caixa", "wallet", "billetera", "keepass", "1password", "bitwarden",
-    "paypal", "americanexpress", "santander", "coinbase", "binance", "metamask", "bitcoin",
+    "paypal", "americanexpress", "santander", "coinbase", "binance", "metamask", "bitcoin", "password", "passwort", "kennwort", "contrasena",
 ];
 
 /// A whole word.
 const A_WORD: &[&str] = &[
     "pay", "banc", "caja", "ibercaja", "unicaja", "monedero", "carteira", "portefeuille", "bizum", "zelle", "venmo", "pix", "bbva", "hsbc", "ing",
-    "kbc", "ubs", "dkb", "n26", "mbank", "lcl", "citi", "amex", "revolut", "authenticator",
+    "kbc", "ubs", "dkb", "n26", "mbank", "lcl", "citi", "amex", "revolut", "authenticator", "senha", "senhas",
 ];
+
+/// Several words, one after another.
+const SOME_WORDS: &[&str] = &["mot de passe", "mots de passe", "palavra passe", "palavras passe"];
+
+/// The two of Apple, as their icons say in each language. For any other app these are not enough to know.
+const OF_APPLE: &[&str] = &["cartera", "cartes"];
+
+/// What the icons of some of those of the list say, for one that is in no list of apps: the phone does not tell who it is. Only names that no app
+/// of every day has: to leave out all the icons that are not in the list would leave out half of the phone.
+const BY_THEIR_ICON: &[&str] = &[
+    "abn amro", "acorns", "aplazame", "barclays", "bitso", "bitvavo", "bnp paribas", "boursorama", "bper", "bradesco", "bunq", "bybit", "c24",
+    "capital one", "cash app", "cetelem", "chase", "chime", "cofidis", "credit agricole", "credit karma", "dashlane", "daviplata", "davivienda",
+    "degiro", "desjardins", "experian", "fidelity", "fineco", "fintonic", "fortuneo", "grupo cajamar", "halifax", "imagin", "intesa sanpaolo", "itau",
+    "klarna", "knab", "kraken", "kueski", "lastpass", "lloyds", "mb way", "mediolanum", "mercado pago", "mizuho", "mobikwik", "monabanq", "montepio",
+    "myinvestor", "nationwide", "natwest", "navy federal", "nequi", "nexo", "nordpass", "okx", "paytm", "pekao", "phonepe", "picpay", "qonto",
+    "remitly", "robinhood", "sabadell", "satispay", "schwab", "sicoob", "sicredi", "skrill", "sofi", "sofinco", "sparda", "starling", "swissquote",
+    "trade republic", "trading 212", "triodos", "twint", "uala", "unicredit", "wealthsimple", "western union", "westpac", "wise", "wizink",
+    "worldremit", "younited", "zerodha", "zilch", "zopa",
+];
+
+/// The search of the phone.
+const SEARCH: &str = "com.apple.Spotlight";
 
 /// Whether this app may neither be seen nor touched. From then on the core refuses it too.
 pub fn is_off_limits(id: &str, name: &str) -> bool {
@@ -75,7 +97,56 @@ fn sounds_like_one(id: &str, name: &str) -> bool {
 /// Whether an app with this name is off limits, whatever its identifier is.
 pub fn is_called_as_one(name: &str) -> bool {
     let is_own = OWN.get().is_some_and(|own| own.name == name);
-    is_own || words(name).iter().any(|word| IN_A_WORD.iter().any(|part| word.contains(part)) || A_WORD.contains(&word.as_str()))
+    let all = words(name);
+    let has = |some: &&str| format!(" {} ", all.join(" ")).contains(&format!(" {some} "));
+    is_own || all.iter().any(|word| IN_A_WORD.iter().any(|part| word.contains(part)) || A_WORD.contains(&word.as_str())) || SOME_WORDS.iter().any(has)
+}
+
+/// Whether what is seen in this app opens others: their icons, and what the search finds.
+pub fn has_icons(app: &str) -> bool {
+    [HOME, SEARCH].iter().any(|id| app.eq_ignore_ascii_case(id))
+}
+
+/// Whether what says this, where the icons are, opens an app that is off limits. It is called as the app, and what else it says goes after a
+/// comma. `apps`: those that are known. The rest go by their names: one that was installed later, or a phone that tells of none.
+pub fn is_the_icon_of_one(label: &str, apps: &[App]) -> bool {
+    let name = label.split(", ").next().unwrap_or_default();
+    let called = words(name).join(" ");
+    let mut known = apps.iter().filter(|app| app.name == name || (!called.is_empty() && words(&app.name).join(" ") == called)).peekable();
+    let is_new = known.peek().is_none();
+    is_called_as_one(name)
+        || OF_APPLE.contains(&called.as_str())
+        || (is_new && BY_THEIR_ICON.contains(&called.as_str()))
+        || known.any(|app| is_off_limits(&app.id, &app.name))
+}
+
+/// Whether Return, in this field, opens something of the phone: in its search, or in that of the page with all the apps.
+pub fn finds_apps(field: &Element, app: &str) -> bool {
+    app.eq_ignore_ascii_case(SEARCH) || (field.is_search && app.eq_ignore_ascii_case(HOME))
+}
+
+/// Whether Return, in the search of the phone, could open an app that is off limits. It opens the first thing that is found, and the phone does not
+/// say which one that is: it can be the one at the top, or one that is called as what is written. The rest are only there. `all`: what can
+/// be touched. `field`: where it is written.
+pub fn is_found_by_return(written: &str, field: &Element, all: &[Element], apps: &[App]) -> bool {
+    let asked = words(written).join(" ");
+    if asked.is_empty() {
+        return false;
+    }
+    let is_asked = |label: &str| {
+        let called = words(label.split(", ").next().unwrap_or_default());
+        (0..called.len()).any(|at| called[at..].join(" ").starts_with(&asked))
+    };
+    let is_found = |e: &&Element| !e.label.is_empty() && e.id != field.id && !matches!(e.role.as_str(), "Key" | "Keyboard" | "Edit" | "List" | "Pane");
+    let found: Vec<&Element> = all.iter().filter(is_found).collect();
+    let place = |e: &Element| (e.frame.y, e.frame.x);
+    let first = found.iter().copied().min_by(|a, b| place(a).partial_cmp(&place(b)).unwrap_or(std::cmp::Ordering::Equal));
+    // What is written and sent at once has found nothing yet.
+    let is_one_asked = || apps.iter().any(|app| is_asked(&app.name) && is_off_limits(&app.id, &app.name));
+    is_the_icon_of_one(written, apps)
+        || first.is_some_and(|e| is_the_icon_of_one(&e.label, apps))
+        || found.iter().any(|e| is_asked(&e.label) && is_the_icon_of_one(&e.label, apps))
+        || is_one_asked()
 }
 
 /// Whether a touch would reach the island at the top of the screen, where the system shows what is being done. It goes by its place, since the
@@ -180,6 +251,12 @@ mod tests {
             ("com.example.app", "Banco del Pueblo"),
             ("com.example.mobilebanking", "Pueblo"),
             ("com.example.mywallet", "Coins"),
+            ("com.example.vault", "Kaspersky Password Manager"),
+            ("com.example.keys", "Gestor de contraseñas"),
+            ("com.example.keyring", "Mots de passe"),
+            ("com.example.cofre", "Minhas senhas"),
+            ("com.example.guarda", "Palavras-passe"),
+            ("com.example.tresor", "Passwörter & Kennwörter"),
         ] {
             assert!(is_off_limits(id, name), "{id}");
             // The capture only knows the identifier.
@@ -198,6 +275,10 @@ mod tests {
             ("com.google.Maps", "Google Maps"),
             ("com.apple.DocumentsApp", "Files"),
             ("com.example.packing", "Shipping list"),
+            ("com.example.drawing", "Desenhar"),
+            ("com.example.riddles", "Palabras clave"),
+            ("com.example.transit", "Passe Navigo"),
+            ("com.example.words", "Palavras cruzadas"),
         ] {
             assert!(!is_off_limits(id, name), "{id}");
         }
@@ -209,6 +290,70 @@ mod tests {
         assert!(lines.is_sorted_by(|a, b| a < b), "tools/phone/off_limits.py writes it so");
         assert!(lines.iter().all(|line| *line == line.trim().to_lowercase() && !line.is_empty()));
     }
+
+    /// Of an iPhone in each language: the list of apps can be in another one, and iOS can tell of no app.
+    #[test]
+    fn the_icons_of_the_wallet_and_the_passwords_are_known_in_each_language() {
+        let told = [("com.apple.Passbook", "Wallet"), ("com.apple.Passwords", "Passwords")].map(|(id, name)| App { id: id.into(), name: name.into() });
+        for icon in [
+            "Wallet", "Cartera", "Billetera", "Carteira", "Cartes", "Portefeuille", "Passwords", "Contraseñas", "Senhas", "Palavras‑passe", "Mots de passe",
+            "Passwörter", "Password",
+        ] {
+            assert!(is_the_icon_of_one(icon, &[]) && is_the_icon_of_one(icon, &told), "{icon}");
+        }
+    }
+
+    /// One that was installed after the list of apps was made. If it is in the list, that says who it is.
+    #[test]
+    fn a_bank_that_is_in_no_list_of_apps_is_known_by_its_icon() {
+        let known: Vec<&str> = KNOWN.iter().copied().collect();
+        for name in BY_THEIR_ICON {
+            let is_of_the_list = known.iter().any(|id| name.split(' ').all(|word| id.contains(word)));
+            assert!(is_of_the_list && is_the_icon_of_one(name, &[]), "{name}");
+        }
+        for icon in ["imagin", "Chase", "Revolut", "Itaú, 2 new items", "Crédit Agricole", "Ualá"] {
+            assert!(is_the_icon_of_one(icon, &[]), "{icon}");
+        }
+        let game = App { id: "com.example.game".into(), name: "Chase".into() };
+        assert!(!is_the_icon_of_one("Chase", &[game]));
+    }
+
+    #[test]
+    fn the_icons_of_every_day_can_be_touched() {
+        let wrong: Vec<&str> = OF_EVERY_DAY.split(['|', '\n']).filter(|icon| !icon.is_empty() && is_the_icon_of_one(icon, &[])).collect();
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    const OF_EVERY_DAY: &str = "
+App Store|Ajustes|Atajos|Bolsa|Books|Brújula|Buscar|Calculadora|Calendario|Cámara|Casa|Clima|Consejos|Contactos|Correo|Diario|FaceTime|Fitness|Fotos
+Freeform|Freeform, 2 new items|Archivos|Lupa|Mail|Mapas|Medidas|Mensajes|Música|Notas|Notas de Voz|Podcasts|Recordatorios|Reloj|Safari|Salud|Teléfono
+Tiempo|Traducir|TV|Utilidades|Vista previa|Watch|Settings|Shortcuts|Stocks|Compass|Find My|Calculator|Calendar|Camera|Clock|Contacts|Files|Health|Home
+iTunes Store|Magnifier|Maps|Measure|Messages|Music|News|Notes|Phone|Photos|Preview|Reminders|Tips|Translate|Voice Memos|Weather|Journal|Games
+Réglages|Raccourcis|Bourse|Boussole|Localiser|Calculette|Calendrier|Appareil photo|Horloge|Fichiers|Santé|Maison|Plans|Mesures|Dictaphone|Rappels|Météo
+Einstellungen|Kurzbefehle|Aktien|Kompass|Wo ist?|Rechner|Kalender|Kamera|Uhr|Kontakte|Dateien|Gesundheit|Karten|Nachrichten|Musik|Notizen|Telefon
+Erinnerungen|Tipps|Übersetzen|Sprachmemos|Wetter|Impostazioni|Comandi Rapidi|Borsa|Bussola|Dov’è|Calcolatrice|Fotocamera|Orologio|Contatti|File
+Promemoria|Memo Vocali|Meteo|Telefono|Traduci|Salute|Suggerimenti|Definições|Atalhos|Bússola|Encontrar|Relógio|Ficheiros|Arquivos|Saúde|Lembretes
+Gravador|Tempo|Traduzir|Dicas|Mensagens|WhatsApp|\u{200e}WhatsApp|WA Business|Telegram|Signal|Messenger|Instagram|Threads|Facebook|TikTok|Snapchat|X
+Pinterest|Reddit|LinkedIn|Discord|Slack|Teams|Zoom|Meet|Skype|Viber|LINE|WeChat|BeReal|Tumblr|Twitch|YouTube|YT Music|Spotify|Deezer|SoundCloud
+Shazam|Netflix|HBO Max|Prime Video|Disney+|Movistar Plus+|RTVE Play|Atresplayer|Mitele|DAZN|Plex|VLC|Filmin|Canal+|Molotov|Sky Go|RaiPlay|Globoplay
+Mediathek|ZDF|TF1+|france.tv|Audible|Kindle|Goodreads|Duolingo|Babbel|Photomath|Kahoot!|Quizlet|Classroom|Moodle|Gmail|Google|Google Maps|Drive
+Docs|Sheets|Slides|Google Fotos|Chrome|Firefox|Edge|Opera|Brave|DuckDuckGo|Outlook|Word|Excel|PowerPoint|OneDrive|OneNote|Copilot|To Do|Dropbox
+Evernote|Notion|Todoist|Trello|Asana|Bear|Things|Obsidian|Fantastical|Canva|CapCut|InShot|Lightroom|Snapseed|VSCO|Picsart|Procreate|GarageBand|iMovie
+Pages|Numbers|Keynote|ChatGPT|Claude|Gemini|Perplexity|Waze|Citymapper|Moovit|Maps.me|Uber|Uber Eats|Cabify|Bolt|Lyft|FREE NOW|BlaBlaCar|Renfe
+Trainline|SNCF Connect|DB Navigator|Trenitalia|Italo Treno|CP|Metro de Madrid|TMB App|EMT Madrid|RATP|TfL Go|Omio|Skyscanner|Booking.com|Airbnb
+Vueling|Iberia|Ryanair|easyJet|Lufthansa|Air France|TAP Air Portugal|LATAM|Tripadvisor|Google Earth|Amazon|AliExpress|SHEIN|Temu|Zara|H&M|Mango|IKEA
+Decathlon|El Corte Inglés|Carrefour|Mercadona|Lidl Plus|Dia|ALDI|Consum|Alcampo|MediaMarkt|FNAC|Leroy Merlin|Wallapop|Vinted|Milanuncios|eBay|Etsy
+leboncoin|Kleinanzeigen|Subito|OLX|Mercado Libre|Mercado Livre|Magalu|Shopee|Zalando|ASOS|Nike|adidas|SNKRS|Sephora|Druni|Walmart|Target|Costco
+Best Buy|Home Depot|Kroger|Tesco|Sainsbury’s|Asda|Coppel|Rappi|iFood|Glovo|Just Eat|Deliveroo|Too Good To Go|TheFork|McDonald’s|Burger King|KFC
+Telepizza|Domino’s|Starbucks|Idealista|Fotocasa|Habitaclia|Immobilienscout24|SeLoger|Immobiliare.it|Zillow|InfoJobs|Indeed|Tinder|Bumble|Grindr|Hinge
+Strava|Nike Run Club|adidas Running|Garmin Connect|Fitbit|Calm|Headspace|Flo|Clue|MyFitnessPal|Yuka|Doctolib|Mi Carpeta|Mi DGT|Cita previa|AEAT
+Cl@ve|Autofirma|SaludMadrid|La Meva Salut|Correos|DHL|SEUR|UPS|FedEx|Movistar|Vodafone|Orange|Yoigo|O2|Mi MásMóvil|Free|SFR|Telekom|TIM|WINDTRE
+Claro|Vivo|Endesa|Iberdrola|Naturgy|Tesla|Philips Hue|Tuya|Smart Life|SmartThings|Alexa|Google Home|Ring|Roomba|Mi Home|Tapo|Eufy|Sonos|Bose|JBL
+Candy Crush|Clash Royale|Clash of Clans|Roblox|Minecraft|Brawl Stars|Among Us!|Pokémon GO|Subway Surf|Monument Valley|Wordle|Sudoku|Chess|Ajedrez
+Apalabrados|Parchís|Royal Match|Coin Master|Monopoly GO!|FIFA|EA FC|Geometry Dash|Angry Birds|Plague Inc.|Block Blast!|El País|El Mundo|Marca|AS|BBC
+CNN|The Guardian|NYTimes|Le Monde|L’Équipe|Der Spiegel|la Repubblica|Corriere|Público|Globo|Flipboard|Feedly|SofaScore|Flashscore|OneFootball|Pocket
+Calculadora+|Linterna|Escáner|Adobe Acrobat|CamScanner|QR Scan|Mi banda|Mapa del metro|Mi coche|Banda ancha|Cajón de arena|Curva|Neon|Next
+Trabajo|Familia|Finanzas|Viajes|Juegos|Compras|Work|Travel|Family|Shopping|Finance|Social|Ana|Dave|Lydia|Albert|Emma|Cleo";
 
     fn at(role: &str, label: &str) -> Element {
         Element {

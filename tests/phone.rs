@@ -360,6 +360,22 @@ fn a_bank_that_nobody_has_heard_of_is_off_limits_too() {
     assert!(picture.all().iter().all(|colour| is_alike(*colour, picture.at(0.0, 0.0))), "it is seen");
 }
 
+/// Nor is a password manager seen, in whatever language it says that it is one.
+#[test]
+fn a_password_manager_that_says_so_in_its_name_is_off_limits_too() {
+    const KEYS: &str = "com.example.keyring";
+    let mut app = Session::start(|phone| {
+        phone.install(KEYS, "Gestor de contraseñas");
+        phone.open(KEYS);
+        phone.show(vec![Item::text("correct horse", [16.0, 120.0, 370.0, 44.0]), Item::button("Copy", [16.0, 180.0, 120.0, 44.0])]);
+    });
+    app.task("click@ {Copy}\n---\nopen_app Gestor de contraseñas");
+    assert!(app.fake.orders().is_empty(), "{:?}", app.fake.orders());
+    assert_eq!(app.refusals(), ["blocked_app", "blocked_app"]);
+    let picture = app.picture();
+    assert!(picture.all().iter().all(|colour| is_alike(*colour, picture.at(0.0, 0.0))), "it is seen");
+}
+
 #[test]
 fn the_last_button_of_a_purchase_is_for_the_person() {
     let mut app = Session::start(|phone| {
