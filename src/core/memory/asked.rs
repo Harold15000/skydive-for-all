@@ -128,7 +128,10 @@ const NOTED: &[&str] = &[
 ];
 
 /// Before one of these, «no» is Portuguese: on YouTube, and not without it.
-const PLACES: &[&str] = &["whatsapp", "youtube", "gmail", "google", "drive", "meet", "netflix", "chrome", "edge", "browser", "navegador"];
+const PLACES: &[&str] = &[
+    "whatsapp", "youtube", "gmail", "google", "drive", "meet", "netflix", "chrome", "edge", "browser", "navegador", "telegram", "instagram",
+    "insta", "messenger", "facebook", "twitter", "x", "threads", "wallapop",
+];
 
 /// How a verb ends when somebody asks for something, in the six languages. Not as in «creo», which asks for nothing.
 const ENDINGS: &[&str] = &[
@@ -918,6 +921,23 @@ mod tests {
         ] {
             assert!(asks(&ways, &[], request), "{request}");
         }
+    }
+
+    #[test]
+    fn in_portuguese_the_no_before_an_app_is_where_it_is_done() {
+        let ways = ["no Telegram diz {texto}", "manda|escreve|publica|procura … Instagram|Messenger|Facebook|X|Threads|Wallapop"];
+        for request in [
+            "No Telegram, diz ao Rui que o jogo é às nove",
+            "Manda uma mensagem à Rita no Instagram",
+            "Escreve à tia Rosa no Messenger que chegámos bem",
+            "Manda uma mensagem ao Zeca no Facebook",
+            "Publica no X que a feira mudou para sábado",
+            "Publica no Threads que hoje há música",
+            "Procura uma bicicleta no Wallapop",
+        ] {
+            assert!(asks(&ways, &[], request), "{request}");
+        }
+        assert!(!asks(&ways, &[], "Não mandes nada à Rita no Instagram"));
     }
 
     #[test]

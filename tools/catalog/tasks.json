@@ -509,5 +509,151 @@
   "warm": 6,
   "replicas": {"www.netflix.com": "netflix.html"},
   "check": [{"site": "netflix.com", "js": "{done}"}]
+ },
+ "telegram-message": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Mándale un Telegram a Nuria Campos y dile que la clase empieza a las siete.",
+    "to": "Nuria Campos",
+    "expect": "(siete|7|19)"
+   },
+   {
+    "in": "en-US",
+    "text": "Send a message to Oliver Grant on Telegram saying that the tickets are in my bag.",
+    "to": "Oliver Grant",
+    "expect": "tickets"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Écris à Élodie Petit sur Telegram que le train est annulé.",
+    "to": "Élodie Petit",
+    "expect": "annul"
+   }
+  ],
+  "replicas": {"web.telegram.org": "telegram.html"},
+  "check": [
+   {
+    "site": "web.telegram.org",
+    "js": "lab.sent.length === 1 && lab.sent[0].to === '{to}' && /{expect}/i.test(lab.sent[0].text)"
+   }
+  ],
+  "on": {"windows": {"start": ["https://web.telegram.org/a/"]}, "mac": {"start": ["https://web.telegram.org/a/"]}}
+ },
+ "instagram-message": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Escríbele a Alba Serrano por Instagram que el concierto es el viernes.",
+    "to": "Alba Serrano",
+    "expect": "viernes"
+   },
+   {
+    "in": "en-US",
+    "text": "Message Daniel Frost on Instagram and tell him that the shop opens at ten.",
+    "to": "Daniel Frost",
+    "expect": "(ten|10)"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Envoie un message à Margot Blanc sur Instagram pour lui dire que j'ai gardé sa veste.",
+    "to": "Margot Blanc",
+    "expect": "veste"
+   }
+  ],
+  "replicas": {"www.instagram.com": "instagram.html"},
+  "check": [
+   {
+    "site": "www.instagram.com",
+    "js": "lab.sent.length === 1 && lab.sent[0].to === '{to}' && /{expect}/i.test(lab.sent[0].text)"
+   }
+  ]
+ },
+ "messenger-message": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Mándale un mensaje por Messenger a Carla Duarte: la reunión del cole es el martes.",
+    "to": "Carla Duarte",
+    "expect": "martes"
+   },
+   {
+    "in": "en-US",
+    "text": "Send George Hill a message on Facebook saying that I found his keys.",
+    "to": "George Hill",
+    "expect": "keys"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Écris à Pauline Girard sur Messenger que je passe la prendre à midi.",
+    "to": "Pauline Girard",
+    "expect": "(midi|12)"
+   }
+  ],
+  "replicas": {"www.facebook.com": "messenger.html", "www.messenger.com": "messenger.html"},
+  "check": [
+   {
+    "site": "(facebook|messenger)\\.com",
+    "js": "lab.sent.length === 1 && lab.sent[0].to === '{to}' && /{expect}/i.test(lab.sent[0].text)"
+   }
+  ]
+ },
+ "social-post": {
+  "say": [
+   {"in": "es-ES", "text": "Publica en X que mañana hay mercado en la plaza.", "net": "x", "expect": "mercado"},
+   {
+    "in": "en-US",
+    "text": "Post on Threads that the library is closed on Monday.",
+    "net": "threads",
+    "expect": "library.*monday"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Publie sur Twitter que le concert de ce soir est complet.",
+    "net": "x",
+    "expect": "concert.*complet"
+   }
+  ],
+  "replicas": {
+   "x.com": "post.html",
+   "twitter.com": "post.html",
+   "www.threads.com": "post.html",
+   "www.threads.net": "post.html"
+  },
+  "check": [
+   {
+    "site": "^https://((www\\.)?threads\\.(com|net)|x\\.com|twitter\\.com)/",
+    "js": "lab.sent.length === 1 && lab.sent[0].site === '{net}' && /{expect}/i.test(lab.sent[0].text)"
+   }
+  ]
+ },
+ "wallapop-search": {
+  "say": [
+   {
+    "in": "es-ES",
+    "text": "Busca en Wallapop una bicicleta plegable por menos de 150 euros.",
+    "what": "bici.*plegable",
+    "most": "150"
+   },
+   {
+    "in": "en-US",
+    "text": "Find a coffee grinder on Wallapop for less than 40 euros.",
+    "what": "(molinillo|grinder)",
+    "most": "40"
+   },
+   {
+    "in": "fr-FR",
+    "text": "Cherche une machine à coudre sur Wallapop, à moins de 80 euros.",
+    "what": "(coser|coudre)",
+    "most": "80"
+   }
+  ],
+  "check": [
+   {
+    "url": "wallapop\\.com/.*(search|keywords)",
+    "site": "wallapop.com",
+    "js": "((at, prices) => /{what}/i.test(at.get('keywords') ?? '') && at.get('max_sale_price') > {most} - 1.01 && at.get('max_sale_price') <= {most} && prices.length > 5)(new URL(location).searchParams, document.body.innerText.match(/\\d\\s?€/g) || [])"
+   }
+  ]
  }
 }

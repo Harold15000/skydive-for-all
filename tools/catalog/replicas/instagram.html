@@ -1,0 +1,127 @@
+<!doctype html>
+<!-- A local stand-in for Instagram in the browser, to test recipes without an account: the way that its help tells to write to
+     somebody on a computer, with the names that it gives to each thing in each language
+     (https://help.instagram.com/155540431448273/?cms_platform=www). It has no keyboard shortcuts, and what the help does not say
+     is here in the less handy way: no box has the keyboard until it is clicked. Nothing else is of the real one.
+     What was sent is in window.lab.sent. -->
+<meta charset="utf-8">
+<title>Instagram</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { height: 100vh; display: flex; overflow: hidden; font: 16px "Noto Sans", system-ui, sans-serif; color: #0c1014; background: #fff; }
+  button { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; text-align: left; }
+  input { font: inherit; border: 0; outline: 0; background: none; width: 100%; }
+  #menu { width: 245px; border-right: 1px solid #dbdbdb; padding: 32px 12px; display: flex; flex-direction: column; gap: 6px; }
+  #menu h1 { font: italic 700 24px Georgia, serif; padding: 0 12px 28px; }
+  #menu button { padding: 12px; border-radius: 8px; }
+  #menu button:hover { background: #f2f2f2; }
+  #menu span { display: inline-block; width: 40px; font-size: 21px; }
+  #page { flex: 1; display: flex; }
+  .feed { margin: 0 auto; width: 470px; padding-top: 36px; }
+  .post { border-bottom: 1px solid #dbdbdb; padding-bottom: 16px; margin-bottom: 18px; }
+  .post div { height: 420px; margin: 10px 0; border-radius: 4px; }
+  .side { width: 397px; border-right: 1px solid #dbdbdb; display: flex; flex-direction: column; padding-top: 34px; }
+  .side header { display: flex; justify-content: space-between; padding: 0 24px 18px; font-size: 20px; font-weight: 700; }
+  .side header button { font-size: 24px; }
+  .find { margin: 0 24px 16px; padding: 9px 16px; background: #efefef; border-radius: 20px; }
+  .row { display: flex; gap: 12px; align-items: center; width: 100%; padding: 8px 24px; }
+  .row:hover, .row.on { background: #f7f7f7; }
+  .face { width: 52px; height: 52px; flex: none; border-radius: 50%; color: #fff; display: grid; place-items: center; font-weight: 700; }
+  .row small { display: block; color: #737373; }
+  .row i { margin-left: auto; width: 24px; height: 24px; border: 1px solid #0c1014; border-radius: 50%; font-style: normal; display: grid; place-items: center; }
+  .main { flex: 1; display: flex; flex-direction: column; }
+  .main header { height: 75px; border-bottom: 1px solid #dbdbdb; padding: 0 20px; display: flex; align-items: center; gap: 12px; font-weight: 600; }
+  .talk { flex: 1; padding: 20px; display: flex; flex-direction: column; justify-content: flex-end; gap: 6px; }
+  .talk p { max-width: 60%; padding: 8px 14px; border-radius: 18px; background: #efefef; align-self: flex-start; }
+  .talk p.mine { background: #4a5df9; color: #fff; align-self: flex-end; }
+  .foot { margin: 16px; padding: 10px 20px; border: 1px solid #dbdbdb; border-radius: 24px; display: flex; gap: 12px; }
+  .foot button { color: #4a5df9; font-weight: 600; }
+  .empty { margin: auto; color: #737373; }
+  #new { position: fixed; inset: 0; background: #0009; display: grid; place-items: center; }
+  #new > div { width: 548px; height: 560px; background: #fff; border-radius: 12px; display: flex; flex-direction: column; overflow: hidden; }
+  #new h2 { font-size: 16px; padding: 14px; text-align: center; border-bottom: 1px solid #dbdbdb; position: relative; }
+  #new h2 button { position: absolute; right: 16px; }
+  #new label { display: flex; gap: 14px; padding: 10px 16px; border-bottom: 1px solid #dbdbdb; font-weight: 600; }
+  #new section { flex: 1; overflow-y: auto; padding: 8px 0; }
+  #go { margin: 14px; padding: 11px; border-radius: 8px; background: #4a5df9; color: #fff; font-weight: 600; text-align: center; }
+  #go:disabled { opacity: .35; cursor: default; }
+</style>
+<body>
+<script>
+const T = {
+  en: { menu: ["Home", "Search", "Explore", "Reels", "Messages", "Notifications", "Create", "Profile"], compose: "Compose", fresh: "New message", to: "To:", find: "Search", chat: "Chat", write: "Message…", send: "Send", none: "No account found.", pick: "Your messages" },
+  es: { menu: ["Inicio", "Buscar", "Explorar", "Reels", "Mensajes", "Notificaciones", "Crear", "Perfil"], compose: "Escribir", fresh: "Nuevo mensaje", to: "Para:", find: "Buscar", chat: "Chat", write: "Mensaje…", send: "Enviar", none: "No se encontró ninguna cuenta.", pick: "Tus mensajes" },
+  fr: { menu: ["Accueil", "Recherche", "Découvrir", "Reels", "Messages", "Notifications", "Créer", "Profil"], compose: "Rédiger", fresh: "Nouveau message", to: "À :", find: "Rechercher", chat: "Discussion", write: "Message…", send: "Envoyer", none: "Aucun compte trouvé.", pick: "Vos messages" },
+}[navigator.language.slice(0, 2)] ?? {};
+const person = ([name, user, last]) => ({ name, user, talk: last ? [last] : [] });
+const RECENT = [["Marta Olmo", "martaolmo", "😍"], ["Theo Grant", "theo.grant", "haha"], ["Ines Laporte", "ineslaporte", "👌"], ["Coro del barrio", "corodelbarrio", "19:00"], ["Jonas Beck", "jonasbeck_", "✔"]].map(person);
+const OTHERS = [["Alba Serrano", "albaserrano"], ["Alban Morel", "alban.morel"], ["Bruno Leiva", "brunoleiva"], ["Clémence Roy", "clemence.roy"], ["Daniel Frost", "danfrost"], ["Daniela Rivas", "daniela.rivas"], ["Hugo Santos", "hugosantos"], ["Margot Blanc", "margotblanc"]].map(person);
+const people = [...RECENT, ...OTHERS];
+const lab = window.lab = { sent: [] };
+let open = null, chosen = null;
+const $ = id => document.getElementById(id);
+const plain = s => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const safe = s => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt()};`);
+const face = p => `<span class="face" style="background:hsl(${p.user.length * 41 % 360} 60% 60%)">${p.name[0]}</span>`;
+
+function menu() {
+  document.body.innerHTML = `<div id="menu"><h1>Instagram</h1>${T.menu.map((m, i) => `<button><span>${["⌂", "🔍", "🧭", "▶", "✉", "♡", "⊕", "☻"][i]}</span>${m}</button>`).join("")}</div><div id="page"></div>`;
+  const [home, , , , messages] = document.querySelectorAll("#menu button");
+  home.onclick = () => go("/");
+  messages.onclick = () => go("/direct/inbox/");
+}
+function go(where) { history.pushState(null, "", where); draw(); }
+function draw() {
+  menu();
+  if (location.pathname.startsWith("/direct")) return inbox();
+  $("page").innerHTML = `<div class="feed">${RECENT.slice(0, 2).map(p => `<div class="post"><b>${p.user}</b><div style="background:hsl(${p.user.length * 41 % 360} 50% 75%)"></div>♡ 💬 ✈</div>`).join("")}</div>`;
+}
+function inbox() {
+  $("page").innerHTML = `<div class="side"><header>lab.account<button id="compose" title="${T.compose}" aria-label="${T.compose}">✎</button></header><label class="find"><input id="q" autocomplete="off" placeholder="${T.find}"></label><div id="list"></div></div><div class="main" id="main"><p class="empty">${T.pick}</p></div>`;
+  $("compose").onclick = compose;
+  $("q").oninput = side;
+  side();
+  if (open) chat();
+}
+function row(p, end = "") { return `<button class="row${p === open ? " on" : ""}" data-user="${p.user}">${face(p)}<span>${safe(p.name)}<small>${end ? p.user : safe(p.talk.at(-1) ?? "")}</small></span>${end}</button>`; }
+function matching(asked) {
+  const wanted = plain(asked.trim());
+  return people.filter(p => wanted ? p.user.startsWith(wanted) || plain(p.name).split(" ").some((_, i, w) => w.slice(i).join(" ").startsWith(wanted)) : p.talk.length);
+}
+function side() {
+  // Its own search is of the chats that there are.
+  $("list").innerHTML = matching($("q").value).filter(p => p.talk.length).map(p => row(p)).join("") || `<p class="row">${T.none}</p>`;
+  for (const b of $("list").querySelectorAll("button")) b.onclick = () => { open = people.find(p => p.user === b.dataset.user); side(); chat(); };
+}
+function compose() {
+  chosen = null;
+  document.body.insertAdjacentHTML("beforeend", `<div id="new"><div><h2>${T.fresh}<button id="close">✕</button></h2><label>${T.to} <input id="who" autocomplete="off" placeholder="${T.find}…"></label><section id="found"></section><button id="go" disabled>${T.chat}</button></div></div>`);
+  $("close").onclick = () => $("new").remove();
+  $("who").oninput = found;
+  $("go").onclick = () => { $("new").remove(); open = chosen; side(); chat(); };
+  found();
+}
+function found() {
+  $("found").innerHTML = matching($("who").value).map(p => row(p, `<i>${p === chosen ? "●" : ""}</i>`)).join("") || `<p class="row">${T.none}</p>`;
+  $("go").disabled = !chosen;
+  for (const b of $("found").querySelectorAll("button")) b.onclick = () => { chosen = people.find(p => p.user === b.dataset.user); found(); };
+}
+function chat() {
+  const p = open;
+  $("main").innerHTML = `<header>${face(p)}${safe(p.name)}</header><div class="talk" id="talk"></div><div class="foot">☺ <input id="x" autocomplete="off" placeholder="${T.write}"><button id="send" hidden>${T.send}</button></div>`;
+  const told = () => { $("talk").innerHTML = p.talk.map((t, i) => `<p class="${p.mine?.has(i) ? "mine" : ""}">${safe(t)}</p>`).join(""); };
+  const send = () => {
+    const said = $("x").value.trim();
+    if (!said) return;
+    lab.sent.push({ to: p.name, text: said });
+    (p.mine ??= new Set()).add(p.talk.push(said) - 1);
+    $("x").value = ""; $("send").hidden = true; told(); side();
+  };
+  told();
+  $("x").oninput = () => { $("send").hidden = !$("x").value.trim(); };
+  $("x").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) send(); };
+  $("send").onclick = send;
+}
+addEventListener("popstate", draw);
+setTimeout(draw, 900);
+</script>

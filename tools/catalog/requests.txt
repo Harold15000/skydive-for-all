@@ -1579,7 +1579,7 @@ netflix-keys|Metti in pausa il video di Netflix
 -|Read the email that Tom asked me to write in Gmail
 -|Pon Chrome en pantalla completa
 -|¿Puedes escribir en el documento de Google lo que te dicte?
--|Tell Ana on Telegram whats going on
+telegram-message|Tell Ana on Telegram whats going on
 -|Make a copy of this Google Doc
 -|Create a comment in the Google Doc
 -|Write my name at the top of the Google Doc
@@ -1596,7 +1596,7 @@ netflix-keys|Metti in pausa il video di Netflix
 -|Lis-moi les derniers messages WhatsApp de Léna
 -|Réponds à ce que Karim vient de m'envoyer sur WhatsApp
 -|Supprime la conversation WhatsApp avec le plombier
--|Envoie un message à Hugo sur Telegram, dis-lui que je suis en bas
+telegram-message|Envoie un message à Hugo sur Telegram, dis-lui que je suis en bas
 -|Quitte le groupe WhatsApp de mon ancien boulot
 -|Hat Tobias schon auf meine WhatsApp geantwortet?
 -|Speicher die Bilder, die mir Jonas über WhatsApp geschickt hat
@@ -2043,7 +2043,7 @@ windows-settings|Põe o Windows no modo claro
 -|skip the intro on Disney Plus
 -|how much is Netflix a month these days
 -|léeme los wasaps que me ha mandado mi hermana
--|che, mandale por Telegram a Sergio que ya salgo para allá
+telegram-message|che, mandale por Telegram a Sergio que ya salgo para allá
 -|apunta en las notas mandarle un guasap a Paco por lo del coche
 -|escribe en el grupo de WhatsApp de la familia que el domingo comemos a las dos
 -|borra todos los correos de publicidad que tengo en el Gmail
@@ -2174,7 +2174,7 @@ windows-settings|Põe o Windows no modo claro
 -|coloca na minha lista da Netflix aquele filme do Wagner Moura
 -|muda para o perfil dos miúdos na Netflix
 -|leggimi cosa mi ha scritto Paolo su WhatsApp
--|scrivi a Chiara su Telegram che parto adesso
+telegram-message|scrivi a Chiara su Telegram che parto adesso
 -|come faccio a mettere WhatsApp sul computer nuovo
 -|scaricami l'allegato dell'ultima mail di Gmail
 -|metti la risposta automatica su Gmail, sono in ferie fino al 7
@@ -2293,7 +2293,7 @@ windows-settings|Põe o Windows no modo claro
 -|Vai al minuto due del video
 -|Manda avanti il video fino a 2:30
 -|Give my brother a ring on WhatsApp will you, he's not picking up his normal phone.
--|text Jamie on Telegram that I've landed and I'm just waiting for my bag
+telegram-message|text Jamie on Telegram that I've landed and I'm just waiting for my bag
 -|actually forget about messaging Rob on WhatsApp, I'll see him at work anyway
 -|Reply to Karen's email in Gmail and say the fifteenth works for me.
 -|Somewhere in my Gmail there's a thing from the airline with the booking reference, can you dig it out?
@@ -2442,7 +2442,7 @@ windows-settings|Põe o Windows no modo claro
 -|me indica uma série boa na netflix das novas
 -|Cancela a minha subscrição da Netflix, nunca vejo aquilo.
 -|Scrivi nel gruppo WhatsApp del condominio che domani tolgono l'acqua dalle nove a mezzogiorno.
--|scrivi a Matteo su Telegram che l'allenamento è spostato a giovedì
+telegram-message|scrivi a Matteo su Telegram che l'allenamento è spostato a giovedì
 -|fammi un cartello in Word con scritto, per prenotare mandate un messaggio su WhatsApp
 -|Cancella tutte le mail di pubblicità da Gmail.
 -|è arrivata la mail del corriere su Gmail?
@@ -2983,7 +2983,7 @@ windows-settings|Põe o Windows no modo claro
 -|métete en la reunión de Meet con este código, hfz pqrs wnb
 -|a ver cuánto llevo gastado, súmame la columna de gastos en mi hoja de Google Sheets
 -|consígame un vuelo barato a Bogotá para la segunda semana de marzo
--|mándale un Telegram a Rubén que ya salí para allá
+telegram-message|mándale un Telegram a Rubén que ya salí para allá
 -|agéndame en el calendario de Outlook la junta del jueves a las once
 -|ponme lo nuevo de Karol G en Spotify
 -|crea una carpeta en Dropbox para las fotos de la moto
@@ -3012,7 +3012,7 @@ windows-settings|Põe o Windows no modo claro
 -|dans mon tableau Google Sheets, remets les clients par ordre alphabétique s'il te plaît
 -|vide l'historique de Chrome
 -|pourriez-vous réserver une table pour deux ce soir chez l'italien en bas de la rue
--|envoie un message à Chloé sur Telegram pour lui dire que je suis en bas
+telegram-message|envoie un message à Chloé sur Telegram pour lui dire que je suis en bas
 -|mets du Goldman sur Deezer
 -|crée un nouveau document Word pour mon rapport de stage
 -|lance une réunion Teams avec Bertrand
@@ -3103,7 +3103,7 @@ windows-settings|Põe o Windows no modo claro
 -|nel foglio Google delle spese aggiungi 45 euro di benzina
 -|mi può prenotare un tavolo da Gino per stasera alle nove, siamo in quattro
 -|cercami un volo per Palermo il 22 con ritorno il 27
--|scrivi a Marco su Telegram, non su WhatsApp che non lo guarda mai, digli che arrivo tra poco
+telegram-message|scrivi a Marco su Telegram, non su WhatsApp che non lo guarda mai, digli che arrivo tra poco
 -|manda una mail con Outlook al commercialista per l'F24
 -|fammi sentire De André su Spotify
 -|metti i numeri di pagina alla tesi, è un file di LibreOffice
@@ -3358,17 +3358,17 @@ windows-settings|Põe o Windows no modo claro
 -|Escreve um email para a Ana, não no Gmail, no Outlook
 -|Scrivi una mail ad Ana, non con Gmail, con Outlook
 -|Manda un mensaje a Ana, no por WhatsApp, por Telegram
--|Manda un mensaje a Ana por Telegram, no por WhatsApp
+telegram-message|Manda un mensaje a Ana por Telegram, no por WhatsApp
 -|Send a message to Ana, not on WhatsApp, on Telegram
--|Send a message to Ana on Telegram, not on WhatsApp
+telegram-message|Send a message to Ana on Telegram, not on WhatsApp
 -|Send Ana a message on Signal, not WhatsApp
 -|Envoie un message à Ana, pas sur WhatsApp, sur Telegram
--|Envoie un message à Ana sur Telegram, pas sur WhatsApp
+telegram-message|Envoie un message à Ana sur Telegram, pas sur WhatsApp
 -|Schick Ana eine Nachricht, nicht auf WhatsApp, sondern auf Telegram
--|Schick Ana eine Nachricht über Telegram, nicht über WhatsApp
+telegram-message|Schick Ana eine Nachricht über Telegram, nicht über WhatsApp
 -|Manda uma mensagem à Ana, não no WhatsApp, no Telegram
 -|Manda un messaggio ad Ana, non su WhatsApp, su Telegram
--|Manda un messaggio ad Ana su Telegram, non su WhatsApp
+telegram-message|Manda un messaggio ad Ana su Telegram, non su WhatsApp
 -|Pon Bohemian Rhapsody, no en YouTube, en Spotify
 -|Pon Bohemian Rhapsody en Spotify, no en YouTube
 -|Play Bohemian Rhapsody, not on YouTube, on Spotify
@@ -3530,7 +3530,7 @@ windows-settings|Põe o Windows no modo claro
 -|Write in this document: hi team, create a Google Doc for the minutes and send a WhatsApp to Ana
 -|Reply to Tom's email: sure, send me a WhatsApp when you get there
 -|Reply to Tom in Outlook, send me a WhatsApp when you land
--|Tell Tom on Telegram, send me a WhatsApp when you land
+telegram-message|Tell Tom on Telegram, send me a WhatsApp when you land
 -|Type here: first, open YouTube and play the video
 -|Write a note in Notepad: buy milk, pause Netflix, send a WhatsApp to Ana
 -|Escribe en el Word: primero, crea una carpeta en Drive, y luego sube los archivos
@@ -3988,26 +3988,26 @@ windows-settings|Põe o Windows no modo claro
 -|Escribe un WhatsApp a Ana pero no lo mandes
 -|Schick nicht die WhatsApp an Ana
 -|Send an SMS to Ana saying that my WhatsApp is not working
--|Text Ana on Telegram that my WhatsApp doesn't work
+telegram-message|Text Ana on Telegram that my WhatsApp doesn't work
 -|Send a message to Ana on Signal saying that I left WhatsApp
--|Escribe a Ana por Telegram que no me llega el WhatsApp
+telegram-message|Escribe a Ana por Telegram que no me llega el WhatsApp
 -|Mándale un SMS a mi madre diciendo que mire el WhatsApp
--|Escribe por Instagram a Ana que he perdido el WhatsApp
+instagram-message|Escribe por Instagram a Ana que he perdido el WhatsApp
 -|Envoie un SMS à Ana pour lui dire que mon WhatsApp ne marche pas
--|Écris à Ana sur Messenger que je n'ai plus WhatsApp
+messenger-message|Écris à Ana sur Messenger que je n'ai plus WhatsApp
 -|Schick Ana eine SMS, dass mein WhatsApp nicht geht
--|Schreib Ana auf Telegram, dass ich WhatsApp gelöscht habe
+telegram-message|Schreib Ana auf Telegram, dass ich WhatsApp gelöscht habe
 -|Manda um SMS à Ana a dizer que o meu WhatsApp não funciona
--|Escreve à Ana no Telegram que já não tenho WhatsApp
+telegram-message|Escreve à Ana no Telegram que já não tenho WhatsApp
 -|Manda un SMS ad Ana dicendo che il mio WhatsApp non funziona
--|Scrivi ad Ana su Telegram che non mi funziona WhatsApp
+telegram-message|Scrivi ad Ana su Telegram che non mi funziona WhatsApp
 -|Write an email to Ana with Outlook saying that my Gmail is not working
 -|Escribe un correo a Ana con Outlook diciendo que mi Gmail no va
 -|Écris un mail à Ana avec Outlook pour lui dire que mon Gmail ne marche pas
 -|Schreib Ana mit Outlook eine Mail, dass mein Gmail nicht geht
 -|Escreve um email à Ana no Outlook a dizer que o meu Gmail não funciona
 -|Scrivi una mail ad Ana con Outlook dicendo che il mio Gmail non funziona
--|Send a Telegram to Ana saying that my Gmail is not working
+telegram-message|Send a Telegram to Ana saying that my Gmail is not working
 -|Non c'è bisogno di mandare un WhatsApp ad Ana
 -|Non c’è bisogno di mandare un WhatsApp ad Ana
 -|Non c'è bisogno di scrivere una mail ad Ana con Gmail
@@ -4311,3 +4311,143 @@ windows-settings|Schalt Bluetooth ein
 -|quanti giorni mancano a Pasqua
 -|il computer è lentissimo guarda cosa c'è che lo rallenta
 -|fai partire FIFA
+# The apps that people use most.
+telegram-message|Text Oliver on Telegram that I'm parking
+telegram-message|Open Telegram and tell Mum that the plane is on time
+telegram-message|Could you drop Priya a line on Telegram saying dinner is at eight?
+telegram-message|Mándale un mensaje por Telegram a Javi: he dejado la llave en el buzón
+telegram-message|Abre Telegram y escríbele a mi hermana que ya tengo las entradas
+telegram-message|Avisa a Nuria por Telegram de que llego tarde
+telegram-message|Préviens Karim sur Telegram que la répétition est décalée
+telegram-message|Ouvre Telegram et écris à ma mère que je suis bien rentré
+telegram-message|Schreib Jonas auf Telegram, dass ich den Grill mitbringe
+telegram-message|Sag Miriam per Telegram Bescheid, dass der Termin steht
+telegram-message|Manda uma mensagem à Inês no Telegram a dizer que já cheguei
+telegram-message|No Telegram, diz ao Rui que o jogo é às nove
+telegram-message|Scrivi a Paolo su Telegram che porto io il vino
+telegram-message|Manda un messaggio su Telegram a Giulia: il treno è in ritardo
+-|Mute the family group on Telegram
+-|Create a Telegram channel for the neighbours
+-|Silencia el canal de ofertas de Telegram
+-|Busca en Telegram el mensaje de la matrícula
+-|Send this photo to Ana on Telegram
+-|Llama a Marta por Telegram
+-|Lies mir die letzten Nachrichten auf Telegram vor
+-|Qu'est-ce que Paul m'a écrit sur Telegram ?
+-|Apaga a conversa com o Rui no Telegram
+-|Che cosa mi ha scritto Anna su Telegram?
+instagram-message|DM Sara on Instagram and ask if she's free on Saturday
+instagram-message|Send Leo an Instagram message saying the gig is sold out
+instagram-message|Mándale un mensaje por Instagram a Marina preguntándole si sigue teniendo la cámara
+instagram-message|Escríbele por insta a Leo que mañana hay ensayo
+instagram-message|Mándale un DM a Sara por Instagram y pregúntale a qué hora abren
+instagram-message|Mándale un privado por Instagram a la tienda y pregúntales si abren el domingo
+instagram-message|Écris à Zoé sur Insta que j'adore sa nouvelle coupe
+instagram-message|Envoie un DM à Lucas sur Instagram pour lui demander l'adresse
+instagram-message|Schreib Lea auf Instagram, dass ich morgen komme
+instagram-message|Schick Tim eine DM auf Instagram: bist du am Freitag dabei?
+instagram-message|Manda uma mensagem à Rita no Instagram a perguntar se ainda tem o vestido
+instagram-message|No Instagram, manda uma mensagem ao Rui a dizer que o ensaio é às nove
+instagram-message|Manda um direct pro Caio no Instagram perguntando o endereço
+instagram-message|Scrivi a Martina su Instagram che domani passo in negozio
+instagram-message|Manda un DM a Luca su Instagram e chiedigli se viene stasera
+-|Post this on my Instagram story
+-|Sube esta foto a Instagram
+-|Publica en Instagram que mañana cerramos
+-|Comenta en Instagram la foto de Marina que está guapísima
+-|Like Sara's last photo on Instagram
+-|Dale a me gusta a la última foto de Marina en Instagram
+-|Suis la boutique sur Instagram
+-|Zeig mir die Storys von Lea auf Instagram
+-|Segue a padaria no Instagram
+-|Rispondi alla storia di Luca su Instagram
+-|Mira quién me ha escrito en Instagram
+-|Cambia mi bio de Instagram
+-|Envoie cette photo à Zoé sur Instagram
+-|Busca en Instagram la cuenta de la librería
+messenger-message|Message Grandma on Messenger that the baby is asleep
+messenger-message|Send a Facebook message to the plumber asking if he can come on Friday
+messenger-message|Mándale un mensaje por Facebook a Rosa y dile que el bizcocho estaba buenísimo
+messenger-message|Escríbele a mi tía por Messenger que el domingo vamos a comer
+messenger-message|Dile a Paco por Facebook que ya he encontrado el libro
+messenger-message|Écris à mamie sur Messenger que les petits vont bien
+messenger-message|Envoie un message à Didier sur Facebook pour lui demander le prix de la remorque
+messenger-message|Schreib Oma über Messenger, dass wir gut angekommen sind
+messenger-message|Schick Uwe eine Nachricht auf Facebook und frag, ob das Sofa noch da ist
+messenger-message|Manda uma mensagem à tia Rosa no Messenger a dizer que chegámos bem
+messenger-message|Manda uma mensagem no Facebook pro Zeca perguntando se ele vai no domingo
+messenger-message|Scrivi a zia Carla su Messenger che domenica ci siamo
+messenger-message|Manda un messaggio su Facebook a Piero e chiedigli se ha ancora la bici
+-|Post on Facebook that the party is at six
+-|Publica en Facebook que se ha perdido un gato
+-|Escribe en Facebook que el bar abre a las ocho
+-|Escribe en mi muro de Facebook que estoy de vacaciones
+-|Accept Rosa's friend request on Facebook
+-|Felicita a Paco en Facebook
+-|Souhaite un bon anniversaire à Didier sur Facebook
+-|Schreib auf Facebook, dass wir umziehen
+-|Escreve no meu mural do Facebook que estou de férias
+-|Scrivi su Facebook che domani il bar è chiuso
+-|Manda un mensaje al grupo de Facebook del barrio
+-|Haz una videollamada con mamá por Messenger
+social-post|Post on X that we're open again after the storm
+social-post|Tweet that the road to the beach is closed
+social-post|Publish a post on Threads saying thanks to everybody who came
+social-post|Publica en Twitter que hemos llegado a los mil socios
+social-post|Tuitea que esta noche hay luna llena
+social-post|Pon un tuit diciendo que el perro ya ha aparecido
+social-post|Publica en Threads que el taller empieza el lunes
+social-post|Publie sur X que la boutique rouvre lundi
+social-post|Écris un tweet pour dire que le marché est annulé
+social-post|Poste auf X, dass der Laden morgen zu ist
+social-post|Schreib einen Tweet, dass wir gewonnen haben
+social-post|Publica no X que a feira mudou para sábado
+social-post|Posta no Threads que hoje tem música ao vivo
+social-post|Pubblica su X che domani la biblioteca è chiusa
+social-post|Scrivi un tweet per dire che il concerto è rimandato
+-|Read me the latest tweets from the weather service
+-|Borra mi último tuit
+-|Reply to Ana's tweet saying that I agree
+-|Retuitea lo del ayuntamiento
+-|Busca en X qué dicen del partido
+-|Manda un mensaje privado por X a Luis
+-|Escribe a Luis por X que ya está
+-|Pon X en modo oscuro
+-|Pon el tema oscuro en X
+-|Open X
+-|Sigue al ayuntamiento en X
+-|Post this photo on X
+-|Cherche sur X ce qu'on dit de la grève
+-|Qu'est-ce qu'on dit sur Twitter ?
+-|Schreib Anna eine Nachricht auf X
+-|Publica las notas en el aula virtual
+-|Teile meinen Bildschirm auf Teams
+-|Comparte mi ubicación con Ana
+-|Find the tweet about the storm and read it to me
+wallapop-search|Find a second-hand pram on Wallapop
+wallapop-search|Look on Wallapop for a guitar under a hundred euros
+wallapop-search|Busca en Wallapop una mesa de madera por menos de sesenta euros
+wallapop-search|Mira en Wallapop si hay patines del 38
+wallapop-search|Abre Wallapop y busca una silla de coche
+wallapop-search|¿Cuánto piden por una Vespa en Wallapop?
+wallapop-search|Enséñame sofás baratos en Wallapop
+wallapop-search|Cherche un canapé sur Wallapop à moins de cent euros
+wallapop-search|Regarde sur Wallapop s'il y a des vélos d'enfant
+wallapop-search|Such auf Wallapop nach einem gebrauchten Rad
+wallapop-search|Procura no Wallapop uma bicicleta dobrável
+wallapop-search|Procura uma mota barata no Wallapop
+wallapop-search|Cerca una macchina da cucire su Wallapop
+wallapop-search|Apri Wallapop e cerca una lampada da tavolo
+-|Sube la bici a Wallapop por ochenta euros
+-|Vende mi guitarra en Wallapop
+-|Contesta al que me ha escrito en Wallapop
+-|Escribe al vendedor de Wallapop que me lo quedo
+-|Compra la lámpara de Wallapop
+-|Baja el precio de mi anuncio de Wallapop
+-|Is Wallapop safe?
+-|Open Wallapop
+-|Marca como vendido el sofá en Wallapop
+-|Mets mon vélo en vente sur Wallapop
+-|Coloca a minha mota à venda no Wallapop
+-|Metti in vendita la bici su Wallapop
+-|Enséñame mis favoritos de Wallapop
