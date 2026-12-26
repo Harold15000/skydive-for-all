@@ -31,7 +31,8 @@ struct Doing: Codable, Hashable {
     /// What can be read of it with the phone locked, by whoever picks it up: how it goes, and neither what the person has said nor what it answers.
     /// While it does nothing, “Ready” would be taken for done, and what there is to read then is of the app: that it has heard no words, for example.
     var inSight: String {
-        guard tone == .neutral, face == .idle, !ready, quoted == nil, let detail else { return title }
+        // What the person has said begins with a quote, and may have been cut before the other one.
+        guard tone == .neutral, face == .idle, !ready, let detail, let first = detail.first, !"“«".contains(first) else { return title }
         return detail
     }
 

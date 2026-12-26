@@ -10,7 +10,7 @@ struct Activities: Widget {
             // asked for it in the settings of iOS. What they said and what it answers is in the island and in the app.
             HStack(spacing: 14) {
                 Sign(pose: Pose(context.doing.face), size: 57)
-                Text(context.doing.inSight).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+                Text(context.doing.inSight).font(.headline).lineLimit(4).frame(maxWidth: .infinity, alignment: .leading)
                 StopButton(doing: context.doing)
             }
             .padding(16)
