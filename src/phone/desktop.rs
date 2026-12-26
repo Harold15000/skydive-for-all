@@ -1061,6 +1061,7 @@ mod with_a_phone {
 
     /// Whoever has it on a computer writes there the name that they know, and it can be another one under the icon.
     #[test]
+    #[cfg(unix)]
     fn one_that_the_person_puts_off_limits_is_not_opened_by_another_of_its_names() {
         // That list is of the whole process.
         crate::ios::tests::alone("phone::desktop::with_a_phone::one_that_the_person_puts_off_limits_is_not_opened_by_another_of_its_names", || {
