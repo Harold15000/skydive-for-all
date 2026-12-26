@@ -428,7 +428,7 @@ impl Patch {
 
 #[cfg(test)]
 mod tests {
-    use super::super::print::tests::{fill, page, paint};
+    use super::super::print::tests::{blank, fill, page, paint};
     use super::super::turns::{APART, cards, last_button};
     use super::*;
 
@@ -729,6 +729,45 @@ mod tests {
         let known = Known::of(area, &now, Some(&before));
         assert_eq!(known.place_in(&at(with(0.0, 3), 900.0)), Whereabouts::There);
         assert!(is_up(known.place_in(&at(with(120.0, 3), 900.0)), 120.0));
+    }
+
+    /// They go round a paragraph under a video that is still, or under a slide, and that goes on to another one. The page stays, or goes.
+    #[test]
+    fn what_changes_over_it_does_not_say_that_it_is_another_one() {
+        let display = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let screen = |slide: u32, up: i32, when: f64| {
+            let (mut image, by) = (Bgra::filled(1920, 1080, 250, 250, 250), f64::from(up));
+            paint(&mut image, Rect::new(60.0, (80.0 - by).max(0.0), 1280.0, 720.0 - (by - 80.0).max(0.0)), (30, 80 - up), 500 + slide);
+            paint(&mut image, Rect::new(60.0, 860.0 - by, 1280.0, 220.0 + by), (30, 860 - up), 8);
+            Frame::from_capture(image, display, when)
+        };
+        let known = Known::of(Rect::new(66.0, 864.0, 500.0, 74.0), &seen(&screen(1, 0, 600.0), None), Some(&seen(&screen(1, 0, 1.0), None)));
+        assert_eq!(known.place_in(&screen(2, 0, 2_000.0)), Whereabouts::There);
+        assert!(is_up(known.place_in(&screen(2, 120, 2_000.0)), 120.0));
+    }
+
+    /// Cards side by side, and the row goes on to the next ones. What is above it and what is below it stay.
+    #[test]
+    fn the_same_button_of_the_next_card_of_a_row_is_not_it() {
+        let row = |first: u32| {
+            let mut image = blank(1280, 720);
+            paint(&mut image, Rect::new(40.0, 30.0, 1200.0, 130.0), (10, 30), 5);
+            for i in 0..4 {
+                let x = 40.0 + 300.0 * f64::from(i);
+                paint(&mut image, Rect::new(x, 200.0, 260.0, 220.0), (x as i32 - 30, 200), 100 + first + i);
+                fill(&mut image, Rect::new(x, 440.0, 120.0, 32.0), [60, 60, 210]);
+                (0..6).for_each(|k| fill(&mut image, Rect::new(x + 20.0 + 14.0 * f64::from(k), 450.0, 5.0, 12.0), [250; 3]));
+                paint(&mut image, Rect::new(x + 140.0, 440.0, 120.0, 32.0), (x as i32 + 130, 440), 200 + first + i);
+            }
+            paint(&mut image, Rect::new(40.0, 520.0, 1200.0, 200.0), (10, 520), 6);
+            image
+        };
+        for i in 0..4 {
+            let area = Rect::new(40.0 + 300.0 * f64::from(i), 440.0, 120.0, 32.0).inset(-6.0);
+            let place = Known::of(area, &seen(&at(row(0), 1.0), None), None).place_in(&at(row(1), 2.0));
+            let is_right = matches!(place, Whereabouts::Gone | Whereabouts::Changed) || i > 0 && place == Whereabouts::Moved(Point::new(-300.0, 0.0));
+            assert!(is_right, "the card {i}: {place:?}");
+        }
     }
 
     /// The card with what there is behind a link, or a menu, over the page.

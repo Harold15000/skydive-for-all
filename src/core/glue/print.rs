@@ -705,7 +705,25 @@ impl Print {
     pub fn is_another_at(&self, image: &Bgra, by: By) -> bool {
         let close = || self.own.iter().filter(|e| !e.is_core).chain(&self.wide);
         let is_lost = || lost(close(), image, by, &[(0, 0)]).is_some_and(|lost| lost > LOST_FAINT);
-        Print::found(&self.steady, image, &[], by, &[(0, 0)]).map_or_else(is_lost, |found| missing(&found) > LOST)
+        let has_gone = |found: Found| missing(&found) > LOST && !self.is_with_its_page(&found);
+        Print::found(&self.steady, image, &[], by, &[(0, 0)]).map_or_else(is_lost, has_gone)
+    }
+
+    /// What is right above it, or right below it, is there. A page that goes takes both with it, and something that changes over it, as a video
+    /// that comes to another scene, is only at one side. In a row of cards, it is what is beside it that has gone.
+    fn is_with_its_page(&self, found: &[(Edge, bool)]) -> bool {
+        let (columns, lines) = (self.core.x as i32..self.core.max_x() as i32, self.core.y as i32..self.core.max_y() as i32);
+        // None if there is too little there to say.
+        let has_gone = |is_in: &dyn Fn(&Edge) -> bool| {
+            let part: Found = found.iter().filter(|(e, _)| is_in(e)).copied().collect();
+            (part.len() >= FEWEST_EDGES).then(|| missing(&part) > LOST)
+        };
+        let above = has_gone(&|e| columns.contains(&e.x) && e.y < lines.start);
+        let below = has_gone(&|e| columns.contains(&e.x) && e.y >= lines.end);
+        let left = has_gone(&|e| lines.contains(&e.y) && e.x < columns.start);
+        let right = has_gone(&|e| lines.contains(&e.y) && e.x >= columns.end);
+        let is_row_gone = [left, right].contains(&Some(true)) && ![left, right].contains(&Some(false));
+        [above, below].contains(&Some(false)) && !is_row_gone
     }
 
     /// What is around it has not gone anywhere.
