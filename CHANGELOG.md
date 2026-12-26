@@ -43,7 +43,7 @@
 - **The spending limit stops the voice too.** Once it was reached, hands-free went on sending what it heard, and that costs money.
   What is spent after a power cut counts as well.
 - **It leaves the same password managers alone on the three systems.** On a Mac it acted on KeePassXC, Proton Pass, NordPass, Enpass
-  and Keeper, and on Linux, on KeePass, NordPass and Enpass.
+  and Keeper, and on Linux, on KeePass, NordPass, Enpass and Keeper.
 - **The capsule steps aside** for a click on what is under it: now on a Mac too, and also when the app is guiding you and the click
   is yours. On Linux, a word as long as a page does not freeze it any more.
 - On a Mac, a click waits for the menu that Esc or the click before it has closed. macOS does not make the app sleep while it is

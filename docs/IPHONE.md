@@ -63,7 +63,7 @@ nothing can drive it without that. If you disconnect the iPhone, or it or the Ma
 
 The capsule, the talk key and the settings are the usual ones. *Stop*, or Esc, stops what it is doing on the phone. Your mouse and
 your keyboard do not: you can go on with your work on the computer meanwhile. If you touch the phone yourself, it does not know, so
-stop it first.
+stop it first. Once it says that it is done, it touches nothing more.
 
 It asks only for the permission of Accessibility, to hear the talk key: it does not look at the screen of the Mac.
 
@@ -100,9 +100,9 @@ free account, every seven days.
    saying then does not count, and what you had already asked for goes on.
 
    You do not have to open it to talk to it. *Talk to Skydive* listens where you are, stops by itself when you finish, and acts on what you
-   were looking at; ask for it again to finish sooner. Where iOS does not let it listen from there, it opens and hears it there. Put it on the
-   Action button (*Settings → Action Button → Shortcut*), on two taps on the back of the phone (*Settings → Accessibility → Touch → Back
-   Tap*) or say it to Siri. *Ask Skydive for something* asks you in words what you want. *Stop Skydive* stops it.
+   were looking at; ask for it again to finish sooner. If iOS does not let it listen from there, it opens and listens in the app, also until
+   you finish. Put it on the Action button (*Settings → Action Button → Shortcut*), on two taps on the back of the phone (*Settings →
+   Accessibility → Touch → Back Tap*) or say it to Siri. *Ask Skydive for something* asks you in words what you want. *Stop Skydive* stops it.
 5. In its settings, *Connect your agent* takes the address and the key of [your own context](OWN-CONTEXT.md). It is only kept if it
    answers. If the iPhone leaves home, [use `https`](OWN-CONTEXT.md#on-an-iphone).
 
