@@ -297,13 +297,14 @@ impl Executor {
         self.app_in_captures || (self.drawn)(frame.geometry.display).is_some()
     }
 
-    /// The windows of the app that this image can have, as they are now and as they were by the last thing that was sent.
+    /// The windows of the app that this image can have, as they are now and as they were by the last thing that was sent, and its marks.
     pub(super) fn own_in(&self, frame: &Frame) -> Vec<Rect> {
-        if self.is_captured(frame) { [self.own_then(), self.own_windows()].concat() } else { vec![] }
+        if self.is_captured(frame) { [self.own_then(), self.own_windows(), self.marks_on(frame)].concat() } else { vec![] }
     }
 
-    /// Whether two images are different, out of what moves on its own and of the windows of the app that they have, as they are and as
-    /// they have been: `own` has the ones that are known, and gets the ones of now if those do not account for what has changed.
+    /// Whether two images are different, out of what moves on its own and of what the app paints that they have, its windows and its marks,
+    /// as they are and as they have been: `own` has the ones that are known, and gets the ones of now if those do not account for what has
+    /// changed.
     pub(super) fn is_different(&self, before: &Frame, now: &Frame, own: &mut Vec<Rect>) -> bool {
         let moving = self.moving_since(before);
         if moving.changed_still(before, now) < MATERIAL_CELLS {
@@ -320,14 +321,19 @@ impl Executor {
         if !differs_out_of(own) {
             return false;
         }
-        let new: Vec<Rect> = self.own_windows().into_iter().filter(|w| !own.contains(w)).collect();
+        let new: Vec<Rect> = self.own_windows().into_iter().chain(self.marks_on(now)).filter(|w| !own.contains(w)).collect();
         own.extend(new);
         differs_out_of(own)
     }
 
+    /// Where the app draws now on the screen of this image, if its captures have that.
+    pub(super) fn marks_on(&self, frame: &Frame) -> Vec<Rect> {
+        (self.drawn)(frame.geometry.display).unwrap_or_default()
+    }
+
     /// What the app draws covers this in this image, as it is now and as it has been since the last thing that was sent.
     fn drawn_places(&self, frame: &Frame) -> Vec<Rect> {
-        let mut drawn = (self.drawn)(frame.geometry.display).unwrap_or_default();
+        let mut drawn = self.marks_on(frame);
         if let Some(sent) = &self.sent {
             let mut so_far = sent.drawn.borrow_mut();
             drawn.retain(|mark| !so_far.contains(mark));

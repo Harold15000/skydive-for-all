@@ -1807,11 +1807,12 @@ it is for that one",
     /// Wait for the screen to differ from `seen` and for what changed to be at rest, at most `ms`. A screen that never rests
     /// cannot spend all the turns: after two early ends with no other action in between, a wait runs fully. With several
     /// monitors, a window that comes to the front on another one, instead of the one that the model saw there, ends it too: what it
-    /// waits for may be there. What the app says of itself meanwhile does not.
+    /// waits for may be there. What the app says of itself or draws meanwhile does not.
     fn wait(&mut self, ms: u32, seen: &Arc<Frame>, ctx: &StepContext) -> Result<(), Refusal> {
         self.woke_early = false;
         let in_front = ctx.around.in_front.as_ref();
         let mut own: Vec<Rect> = ctx.windows.iter().filter(|w| w.is_own).map(|w| w.bounds).collect();
+        own.extend(self.marks_on(seen));
         let ms = ms as f64;
         let deadline = now_ms() + ms;
         let calm = (ms * CALM_SHARE).clamp(CALM_LEAST_MS, CALM_MOST_MS);
@@ -3494,6 +3495,29 @@ mod tests {
         board.lock().unwrap().extend(drawn);
         show(&frames, page);
         (exec, frames, ctx, board)
+    }
+
+    /// It draws something and waits: where its marks come out in the captures, they are no news of the page. Nor is that one goes away.
+    #[test]
+    fn what_the_app_draws_does_not_end_a_wait() {
+        let nothing = Rect::new(0.0, 0.0, 0.0, 0.0);
+        for (before, after, ends) in [(nothing, MARK, false), (MARK, nothing, false), (nothing, PAGE, true)] {
+            let (mut exec, _, frames, mut ctx) = setup(7);
+            let drawn = Arc::new(Mutex::new(if before == MARK { vec![MARK] } else { vec![] }));
+            let now = drawn.clone();
+            exec.drawn = Box::new(move |_| Some(now.lock().unwrap().clone()));
+            show(&frames, before);
+            ctx.frame = frames.0.lock().unwrap().clone().unwrap();
+            let shown = frames.clone();
+            let painting = std::thread::spawn(move || {
+                sleep_ms(50.0);
+                *drawn.lock().unwrap() = if after == MARK { vec![MARK] } else { vec![] };
+                show(&shown, after);
+            });
+            assert!(exec.perform(&Step::parse("wait 500").unwrap(), &ctx).ran());
+            painting.join().unwrap();
+            assert_eq!(exec.woke_early, ends, "{before:?} {after:?}");
+        }
     }
 
     /// Windows and the Mac leave the app out of the captures: what changes where the capsule is can only be of the page, as a notice at the
